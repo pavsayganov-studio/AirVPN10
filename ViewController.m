@@ -2078,6 +2078,27 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                                                 action:@selector(coresUpdate) keyEquivalent:@""];
     up.target = self;
     [m addItem:up];
+    // v0.20.0: which sing-box to run - the bundled one, an installed one, or another stable release.
+    NSMenuItem *pick = [[NSMenuItem alloc] initWithTitle:@"Версия ядра" action:nil keyEquivalent:@""];
+    NSMenu *sub = [[NSMenu alloc] initWithTitle:@""];
+    sub.autoenablesItems = NO;
+    for (NSDictionary *c in [self.cores installedCores]) {
+        NSMenuItem *it = [[NSMenuItem alloc]
+            initWithTitle:[NSString stringWithFormat:@"%@ · %@", c[@"version"],
+                           [c[@"bundled"] boolValue] ? @"встроенное" : @"установленное"]
+                   action:@selector(coresPick:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = c[@"version"];
+        it.state = [c[@"active"] boolValue] ? NSOnState : NSOffState;
+        [sub addItem:it];
+    }
+    [sub addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *more = [[NSMenuItem alloc] initWithTitle:@"Другие версии с GitHub…"
+                                                  action:@selector(coresMoreVersions) keyEquivalent:@""];
+    more.target = self;
+    [sub addItem:more];
+    pick.submenu = sub;
+    [m addItem:pick];
     if (self.cores.usingUpdatedCore) {
         NSMenuItem *rs = [[NSMenuItem alloc] initWithTitle:@"Вернуть встроенное ядро"
                                                     action:@selector(coresReset) keyEquivalent:@""];
@@ -2108,6 +2129,53 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                 : summary
                       color:rkGreen];
         }];
+}
+
+// «Версия ядра» -> a version. An installed (or the bundled) one is switched to after it started and took the
+// configs; any other stable release is downloaded first, with the updater's own checks. A running core is never
+// touched: the choice is used from the next connect.
+- (void)coresPick:(NSMenuItem *)sender {
+    NSString *ver = sender.representedObject;
+    if (![ver isKindOfClass:[NSString class]] || self.cores.busy) return;
+    [self setStatus:[NSString stringWithFormat:@"Ядро %@…", ver] color:rkSub];
+    self.coresBtn.enabled = NO;
+    [self.cores selectVersion:ver configPaths:@[self.configPath ?: @"", self.ytConfigPath ?: @""]
+        status:^(NSString *t) { [self setStatus:t color:rkSub]; }
+        completion:^(BOOL ok, NSString *summary) {
+            self.coresBtn.enabled = YES;
+            if (!ok) { [self setStatus:[@"⚠  " stringByAppendingString:summary] color:rkRed]; return; }
+            BOOL running = self.connected || self.ytActive;
+            [self setStatus:running
+                ? [NSString stringWithFormat:@"sing-box %@ — со следующего подключения", [self.cores activeVersion]]
+                : summary
+                      color:rkGreen];
+        }];
+}
+
+// «Другие версии с GitHub…»: the list is fetched on a click (no polling), shown as a second menu at the button.
+- (void)coresMoreVersions {
+    if (self.cores.busy) return;
+    [self setStatus:@"Список версий sing-box…" color:rkSub];
+    self.coresBtn.enabled = NO;
+    [self.cores fetchReleaseVersions:^(NSArray<NSString *> *versions, NSString *error) {
+        self.coresBtn.enabled = YES;
+        if (!versions.count) {
+            [self setStatus:[@"⚠  " stringByAppendingString:error ?: @"Нет подходящих версий"] color:rkRed];
+            return;
+        }
+        [self setStatus:@"Выберите версию ядра" color:rkSub];
+        NSString *active = [self.cores activeVersion];
+        NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+        m.autoenablesItems = NO;
+        for (NSString *v in versions) {
+            NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:v action:@selector(coresPick:) keyEquivalent:@""];
+            it.target = self;
+            it.representedObject = v;
+            it.state = [v isEqualToString:active] ? NSOnState : NSOffState;
+            [m addItem:it];
+        }
+        [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self.coresBtn];
+    }];
 }
 
 - (void)coresReset {

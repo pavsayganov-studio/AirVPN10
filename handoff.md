@@ -1,6 +1,6 @@
 # Raketa — Technical Handoff
 
-**Current version:** v0.19.0
+**Current version:** v0.20.0
 **Platform:** macOS 10.13 (High Sierra) through macOS 12.x (Monterey), Intel x86_64
 **Status:** Production. Fully working, actively used by the owner (Pablo).
 
@@ -9,7 +9,7 @@
 ## 1. What this is
 
 Raketa is a minimalist menu-bar VPN client for macOS, purpose-built for users in
-Russia who need to bypass DPI-based blocking. It wraps **sing-box v1.14.3** as
+Russia who need to bypass DPI-based blocking. It wraps **sing-box v1.14.5** as
 the core proxy engine, using **VLESS + Reality + uTLS** to disguise traffic as
 legitimate TLS connections to real sites (Chrome fingerprint impersonation).
 
@@ -1209,3 +1209,28 @@ Telegram's proxy setting stays valid. Pinned ports (`RaketaFixedPorts`): 10812.
 
 **Not verified on a Mac:** the build; that the fake leaves the wire and what the filter does with it; macOS
 (`pcblist_n` offsets, root helper); that the hop helps at all on this network. No change to the YouTube mode.
+
+
+## 31. v0.20.0: sing-box 1.14.5 bundled, a version choice in «Ядра»
+
+**Asked (2026-11-25):** look at pluralplay/FlClashX ("own core"), maybe add it as a core with a choice, and bump
+sing-box (the person had already updated it through the «Ядра» item without trouble).
+
+**FlClashX is not a core of its own:** a Flutter client on MetaCubeX mihomo v1.19.34 (dpi-research.md section 15).
+Recommended and done: NO second engine (a YAML config generator for the plain, RU, YouTube, DPI-search and hop paths,
+no tls_spoof / fragment in mihomo, its macOS core targets macOS 12). Done instead: the choice among sing-box versions.
+
+**Bundled core:** `SING_BOX_VERSION` v1.14.5 + `SING_BOX_SHA256` (the hash of the legacy-macos-10.13 archive,
+recomputed method: the 1.14.3 hash reproduces the pinned one). `RaketaCoreVersion` in Info.plist follows.
+
+**Choice (CoreUpdater / «Ядра» menu):** «Версия ядра» submenu = the bundled core and the cores installed in
+Application Support/Raketa/cores (tick on the active one); «Другие версии с GitHub…» lists stable releases from
+1.14.0 (newest first, max 8; the releases list is fetched on the click, per_page=40 because the top is alphas) and
+installs the pick (a downgrade is allowed). Every switch goes through `validateBinary:` - the core must print its
+version on this macOS and `check` the trivial config and config.json / config-yt.json (the hop included).
+Disk: the active core and the one just left are kept (`pruneKeeping:`), so flipping back needs no download.
+«Вернуть встроенное ядро» is unchanged (deletes the installed ones).
+
+**Verified off-device:** the syntax check of CoreUpdater.m / ViewController.m (no new error class); the hop configs
+of v0.19.0 with real 1.14.5 `check` and a live lab. **Not verified on a Mac:** the build, the menu, the download /
+downgrade path, `NSOnState` marks, GitHub rate limits (60 requests/hour without a token; a click spends one).

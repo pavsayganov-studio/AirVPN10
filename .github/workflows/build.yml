@@ -26,8 +26,8 @@ concurrency:
 env:
   # Official macOS 10.13 build of sing-box, pinned by the SHA-256 of the release archive.
   # To update both lines: shasum -a 256 sing-box-<ver>-darwin-amd64-legacy-macos-10.13.tar.gz
-  SING_BOX_VERSION: v1.14.3
-  SING_BOX_SHA256: 5deb29edfa07ff7a9db7be084ef90f661cc483136e797daa2c14d4479995d112
+  SING_BOX_VERSION: v1.14.5
+  SING_BOX_SHA256: 522d57606beecc2147954b476df7e25f5ffd2cde9a005c12db8dd48762578ae8
   BYEDPI_SHA: ba532298de7b28cfe854aea83d061369d13ca290
   # RU routing profile (v0.17.0): the sing-box rule sets of the RoscomVPN projects, pinned by commit like the
   # core and ciadpi. To refresh the lists, bump both SHAs (HEAD of each repo) and release.

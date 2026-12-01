@@ -1,4 +1,4 @@
-// CoreUpdater.h — in-app update of the sing-box core (v0.14.0)
+// CoreUpdater.h — in-app update of the sing-box core (v0.14.0; the version choice v0.20.0)
 //
 // Foundation only, no AppKit: it can never touch the UI, and the VPN code only asks it for a
 // path (-activeCorePath). Everything slow (network, tar, `sing-box check`) runs on a background
@@ -29,5 +29,24 @@
 
 // Forget the updated core and delete its files; the bundled core is used again.
 - (void)resetToBundled;
+
+// ── Choosing a version (v0.20.0) ─────────────────────────────────────────────────────────────
+
+// The cores one can switch between: the bundled one and the ones installed beside it, newest first.
+// Each entry: @"version" (NSString), @"bundled" (NSNumber BOOL), @"active" (NSNumber BOOL).
+- (NSArray<NSDictionary *> *)installedCores;
+
+// Stable sing-box releases from 1.14.0 on (the app's configs need 1.14), newest first, at most eight.
+// Network on a background queue; `completion` on the main queue: the versions, or an empty array and a
+// Russian reason.
+- (void)fetchReleaseVersions:(void (^)(NSArray<NSString *> *versions, NSString *error))completion;
+
+// Make `version` the core to run: switch to an installed (or the bundled) one, or download it first.
+// The same gates as the update: it must start on this macOS and accept every config in `configPaths`.
+// A downgrade is allowed. `status` and `completion` are called on the main queue.
+- (void)selectVersion:(NSString *)version
+          configPaths:(NSArray<NSString *> *)configPaths
+               status:(void (^)(NSString *text))status
+           completion:(void (^)(BOOL ok, NSString *summary))completion;
 
 @end

@@ -1,7 +1,7 @@
 ## What this project is
 
 Raketa — a menu-bar VPN client for macOS (Objective-C + AppKit, no Xcode project file,
-compiled via raw `clang` in GitHub Actions). Wraps sing-box v1.14.3 with VLESS+Reality+uTLS.
+compiled via raw `clang` in GitHub Actions). Wraps sing-box v1.14.5 with VLESS+Reality+uTLS.
 A second mode, "Смотреть YouTube", sends only YouTube domains through a user-level `ciadpi`
 (DPI bypass) instead of the VPN. Repo: https://github.com/pavsayganov-studio/AirVPN10 (public).
 Full history, architecture and design system live in `handoff.md`; everything learned about DPI

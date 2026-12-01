@@ -409,3 +409,30 @@ The person approved the chain idea of section 13 without a tick. Design and safe
   (section 13, the weekday throttling claim). A log with `tls_spoof setup` means the Mac cannot do the fake.
 - **Do not (added):** claim the hop helps before a run on the person's network says so; widen the hop rule
   beyond the VPN server (it is a local listener that dials `direct`).
+
+## 15. Update 2026-11-27 (v0.20.0): FlClashX (it is mihomo), sing-box 1.14.5
+
+- **[source] pluralplay/FlClashX (HEAD `a9bbb66`, 2026-11-18, app v0.5.8).** A Flutter/Dart client, a fork of
+  chen08209/FlClash v0.9.2; the engine is MetaCubeX **mihomo v1.19.34** (`core/go.mod`) in a Go wrapper with a vendored
+  sing-tun - not a core of its own. What it adds is on the client side: subscription headers (`flclashx-*`), HWID,
+  dashboard and service checks, macOS menu-bar mode. Its changelog (0.5.8) says the macOS core is built with Go 1.26
+  and runs on macOS 12 Monterey: it does not target 10.13. [inferred] Its stability comes from the client and the
+  profile handling, not from a core that Raketa could swap in.
+- **[source] mihomo v1.19.34 has no desync.** A grep of the tag for spoof / desync / fake client hello / TLS or record
+  fragment finds only unrelated hits (sudoku, openvpn, a sniffer test). Nothing like sing-box's `tls_spoof` +
+  `tls_fragment`, the one lever that ever opened anything here (sections 9, 12). Its releases have darwin-amd64
+  `-go120` assets (release page); [not verified] whether one runs on 10.13.
+- **Decision: no second engine.** It would need a YAML generator for every path (plain, RU with its rule sets, the
+  YouTube mode, the DPI search, the hop, the preflight) and would drop the DPI lever. Instead v0.20.0 lets the person
+  choose among sing-box versions (handoff section 31).
+- **[source] sing-box v1.14.5 vs v1.14.3 (`diff -r`, shallow clones of the tags).** `common/tlsspoof`: only
+  `raw_linux.go`; `common/tlsfragment`, `option/tls.go`: unchanged. `route/conn.go` changed (parallel dial, the first
+  write is waited for differently), `option/rule_action.go`: the `direct` rule action is gone (Raketa writes `route` +
+  the outbound tag `direct`, never that action) and `fallback_delay` became a duration (Raketa does not write it).
+  [measured here, Linux builds of 1.14.5 as server and client] the configs `RKNet` generates for the hop pass `check`
+  and give HTTP 200 with the server given by address, by name and in upper case; about 90 ms per new connection as
+  under 1.14.3. The release notes of 1.14.5 (NaiveProxy update, Linux desktop package) mention nothing else.
+- **[measured]** SHA-256 of `sing-box-1.14.5-darwin-amd64-legacy-macos-10.13.tar.gz`: `522d57606beecc2147954b476df7e25f5ffd2cde9a005c12db8dd48762578ae8`; the same method on the
+  1.14.3 archive reproduces the pinned `5deb29ed...d112`.
+- **Do not (added):** propose mihomo / Clash cores again without a measured reason; bump the core without recomputing
+  the archive hash and re-running `check` on the generated configs.

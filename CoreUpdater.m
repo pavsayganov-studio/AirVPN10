@@ -18,6 +18,9 @@
 
 static NSString *const kReleaseBase = @"https://github.com/SagerNet/sing-box/releases/download/";
 static NSString *const kLatestAPI   = @"https://api.github.com/repos/SagerNet/sing-box/releases/latest";
+static NSString *const kTagAPI      = @"https://api.github.com/repos/SagerNet/sing-box/releases/tags/";
+// 40, not 10: the newest entries are mostly alphas of the next minor.
+static NSString *const kListAPI     = @"https://api.github.com/repos/SagerNet/sing-box/releases?per_page=40";
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────
 
@@ -85,6 +88,17 @@ static NSComparisonResult RKVerCompare(NSString *a, NSString *b) {
         if (x != y) return x < y ? NSOrderedAscending : NSOrderedDescending;
     }
     return NSOrderedSame;
+}
+
+static BOOL RKIsVersion(NSString *s) {   // "1.14.5": the shape that ends up in URLs and directory names
+    return [s isKindOfClass:[NSString class]] &&
+           [s rangeOfString:@"^[0-9]+\\.[0-9]+\\.[0-9]+$" options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+// The version CI wrote into Info.plist for the core inside the app ("" when unknown).
+static NSString *RKBundledVersion(void) {
+    id h = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"RaketaCoreVersion"];
+    return [h isKindOfClass:[NSString class]] ? h : @"";
 }
 
 static NSData *RKHTTPGet(NSString *urlString, NSInteger *status) {
@@ -197,7 +211,7 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
     NSArray *paths = [configPaths copy] ?: @[];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSString *msg = nil;
-        BOOL ok = [self runUpdateWithConfigPaths:paths status:status message:&msg];
+        BOOL ok = [self runUpdateTo:nil configPaths:paths status:status message:&msg];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.busy = NO;
             completion(ok, msg ?: @"");
@@ -207,9 +221,11 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
 
 // Background queue. Returns YES when the state is consistent (updated, or already current),
 // NO when the update was refused or failed; `msg` is the Russian status line either way.
-- (BOOL)runUpdateWithConfigPaths:(NSArray<NSString *> *)paths
-                          status:(void (^)(NSString *))status
-                         message:(NSString **)msg {
+// `wanted` nil: the latest stable release; else exactly that version (an older one is allowed).
+- (BOOL)runUpdateTo:(NSString *)wanted
+        configPaths:(NSArray<NSString *> *)paths
+             status:(void (^)(NSString *))status
+            message:(NSString **)msg {
     void (^say)(NSString *) = ^(NSString *t) {
         if (status) dispatch_async(dispatch_get_main_queue(), ^{ status(t); });
     };
@@ -218,7 +234,9 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
 
     say(@"Проверка версии ядра…");
     NSInteger code = 0;
-    NSData *rd = RKHTTPGet(kLatestAPI, &code);
+    if (wanted && !RKIsVersion(wanted)) { *msg = @"Неверный номер версии ядра"; return NO; }
+    NSData *rd = RKHTTPGet(wanted ? [kTagAPI stringByAppendingString:[@"v" stringByAppendingString:wanted]]
+                                  : kLatestAPI, &code);
     id rel = (rd && code == 200) ? [NSJSONSerialization JSONObjectWithData:rd options:0 error:nil] : nil;
     NSString *tag = [rel isKindOfClass:[NSDictionary class]] ? rel[@"tag_name"] : nil;
     // Strict shape: the tag ends up in a download URL and a directory name.
@@ -229,8 +247,10 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
         return NO;
     }
     NSString *ver = [tag substringFromIndex:1];
-    if (current.length && RKVerCompare(ver, current) != NSOrderedDescending) {
-        *msg = [NSString stringWithFormat:@"sing-box %@ — это последняя версия", current];
+    if (wanted ? [ver isEqualToString:current]
+               : (current.length && RKVerCompare(ver, current) != NSOrderedDescending)) {
+        *msg = wanted ? [NSString stringWithFormat:@"sing-box %@ уже выбрано", ver]
+                      : [NSString stringWithFormat:@"sing-box %@ — это последняя версия", current];
         return YES;
     }
 
@@ -281,31 +301,10 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
     }
     [fm setAttributes:@{NSFilePosixPermissions: @(0755)} ofItemAtPath:bin error:NULL];
 
-    // 1. It must start on THIS macOS (a dyld error on 10.13 shows up here, not at connect time).
-    NSString *want = [@"sing-box version " stringByAppendingString:ver];
-    int rc = RKRun(bin, @[@"version"], 15, &out);
-    if (rc != 0 || [out rangeOfString:want].location == NSNotFound) {
+    // 1. + 2. It must start on THIS macOS and accept the configs the app writes (validateBinary:).
+    if (![self validateBinary:bin version:ver paths:paths scratch:stage message:msg]) {
         [fm removeItemAtPath:stage error:NULL];
-        *msg = [NSString stringWithFormat:@"Ядро %@ не запускается на этой macOS: %@", ver, RKFirstLine(out)];
         return NO;
-    }
-    // 2. It must accept the configs the app writes. A trivial config always; the real ones
-    //    (config.json / config-yt.json) when they exist. This is what stops a future release
-    //    that removed a field the app still emits - the 1.14 DNS format was such a case.
-    NSString *mini = [stage stringByAppendingPathComponent:@"min.json"];
-    NSString *miniJSON = @"{\"log\":{\"level\":\"error\"},\"inbounds\":[{\"type\":\"mixed\","
-                         @"\"listen\":\"127.0.0.1\",\"listen_port\":18999}],"
-                         @"\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"}]}";
-    [miniJSON writeToFile:mini atomically:NO encoding:NSUTF8StringEncoding error:NULL];
-    NSMutableArray *toCheck = [NSMutableArray arrayWithObject:mini];
-    for (NSString *p in paths) if ([fm fileExistsAtPath:p]) [toCheck addObject:p];
-    for (NSString *p in toCheck) {
-        rc = RKRun(bin, @[@"check", @"-c", p], 30, &out);
-        if (rc != 0) {
-            [fm removeItemAtPath:stage error:NULL];
-            *msg = [NSString stringWithFormat:@"Ядро %@ отклонило конфиг: %@", ver, RKFirstLine(out)];
-            return NO;
-        }
     }
 
     // 3. Install: versioned directory, then flip the record (atomic write).
@@ -334,6 +333,158 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
     [self pruneKeeping:@[dirName, prevDir ?: @""]];          // keep one previous version on disk
     *msg = [NSString stringWithFormat:@"sing-box %@ → %@ установлен",
             current.length ? current : @"?", ver];
+    return YES;
+}
+
+// ── Choosing a version (v0.20.0) ─────────────────────────────────────────────────────────
+
+// Checks that `bin` is sing-box `ver`, starts on THIS macOS, and accepts the configs the app writes. `scratch`
+// is a directory this method may create files in. YES, or NO with a Russian reason in *msg.
+- (BOOL)validateBinary:(NSString *)bin version:(NSString *)ver paths:(NSArray<NSString *> *)paths
+               scratch:(NSString *)scratch message:(NSString **)msg {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *out = nil;
+    // 1. It must start on THIS macOS (a dyld error on 10.13 shows up here, not at connect time).
+    NSString *want = [@"sing-box version " stringByAppendingString:ver];
+    int rc = RKRun(bin, @[@"version"], 15, &out);
+    if (rc != 0 || [out rangeOfString:want].location == NSNotFound) {
+        *msg = [NSString stringWithFormat:@"Ядро %@ не запускается на этой macOS: %@", ver, RKFirstLine(out)];
+        return NO;
+    }
+    // 2. It must accept the configs the app writes. A trivial config always; the real ones (config.json /
+    //    config-yt.json) when they exist. This is what stops a release that removed a field the app still emits -
+    //    the 1.14 DNS format was such a case.
+    [fm createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *mini = [scratch stringByAppendingPathComponent:@"min.json"];
+    NSString *miniJSON = @"{\"log\":{\"level\":\"error\"},\"inbounds\":[{\"type\":\"mixed\","
+                         @"\"listen\":\"127.0.0.1\",\"listen_port\":18999}],"
+                         @"\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"}]}";
+    [miniJSON writeToFile:mini atomically:NO encoding:NSUTF8StringEncoding error:NULL];
+    NSMutableArray *toCheck = [NSMutableArray arrayWithObject:mini];
+    for (NSString *p in paths) if ([fm fileExistsAtPath:p]) [toCheck addObject:p];
+    for (NSString *p in toCheck) {
+        rc = RKRun(bin, @[@"check", @"-c", p], 30, &out);
+        if (rc != 0) {
+            *msg = [NSString stringWithFormat:@"Ядро %@ отклонило конфиг: %@", ver, RKFirstLine(out)];
+            return NO;
+        }
+    }
+    return YES;
+}
+
+- (NSArray<NSDictionary *> *)installedCores {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *active = [self activeCorePath];
+    NSString *bv = RKBundledVersion();
+    NSMutableArray *list = [NSMutableArray array];
+    if (bv.length)
+        [list addObject:@{@"version": bv, @"bundled": [NSNumber numberWithBool:YES],
+                          @"active": [NSNumber numberWithBool:(!self.usingUpdatedCore || [[self activeVersion] isEqualToString:bv])]}];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:[self coresDir] error:NULL]) {
+        if (![n hasPrefix:@"sing-box-"]) continue;
+        NSString *v = [n substringFromIndex:9];
+        NSString *bin = [[[self coresDir] stringByAppendingPathComponent:n] stringByAppendingPathComponent:@"sing-box"];
+        if (!RKIsVersion(v) || [v isEqualToString:bv] || ![fm isExecutableFileAtPath:bin]) continue;
+        [list addObject:@{@"version": v, @"bundled": [NSNumber numberWithBool:NO],
+                          @"active": [NSNumber numberWithBool:[bin isEqualToString:active]]}];
+    }
+    [list sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return RKVerCompare([b objectForKey:@"version"], [a objectForKey:@"version"]);   // newest first
+    }];
+    return list;
+}
+
+- (void)fetchReleaseVersions:(void (^)(NSArray<NSString *> *, NSString *))completion {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSInteger code = 0;
+        NSData *d = RKHTTPGet(kListAPI, &code);
+        id j = (d && code == 200) ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        NSMutableArray *versions = [NSMutableArray array];
+        NSString *err = nil;
+        if ([j isKindOfClass:[NSArray class]]) {
+            for (id r in j) {
+                if (![r isKindOfClass:[NSDictionary class]]) continue;
+                if ([[r objectForKey:@"prerelease"] boolValue] || [[r objectForKey:@"draft"] boolValue]) continue;
+                NSString *t = [r objectForKey:@"tag_name"];
+                if (![t isKindOfClass:[NSString class]] || ![t hasPrefix:@"v"]) continue;
+                NSString *v = [t substringFromIndex:1];
+                if (!RKIsVersion(v) || RKVerCompare(v, @"1.14.0") == NSOrderedAscending) continue;
+                [versions addObject:v];
+            }
+            [versions sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return RKVerCompare(b, a); }];
+            if (versions.count > 8) [versions removeObjectsInRange:NSMakeRange(8, versions.count - 8)];
+            if (!versions.count) err = @"GitHub не вернул подходящих версий sing-box";
+        } else {
+            err = code ? [NSString stringWithFormat:@"GitHub не вернул список версий (HTTP %ld)", (long)code]
+                       : @"GitHub недоступен — список версий получить не удалось";
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(versions, err); });
+    });
+}
+
+- (void)selectVersion:(NSString *)version
+          configPaths:(NSArray<NSString *> *)configPaths
+               status:(void (^)(NSString *))status
+           completion:(void (^)(BOOL, NSString *))completion {
+    if (self.busy) { completion(NO, @"Операция с ядром уже идёт"); return; }
+    self.busy = YES;
+    NSString *ver = [version copy];
+    NSArray *paths = [configPaths copy] ?: @[];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *msg = nil;
+        BOOL ok = [self runSelect:ver configPaths:paths status:status message:&msg];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busy = NO;
+            completion(ok, msg ?: @"");
+        });
+    });
+}
+
+// Background queue. An installed or bundled core is only switched to (after the same two checks as an update);
+// one that is not on disk goes through the download path of runUpdateTo:.
+- (BOOL)runSelect:(NSString *)ver
+      configPaths:(NSArray<NSString *> *)paths
+           status:(void (^)(NSString *))status
+          message:(NSString **)msg {
+    if (!RKIsVersion(ver)) { *msg = @"Неверный номер версии ядра"; return NO; }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *current = [self activeVersion];
+    if ([ver isEqualToString:current]) {
+        *msg = [NSString stringWithFormat:@"sing-box %@ уже выбрано", ver];
+        return YES;
+    }
+    NSString *bv = RKBundledVersion();
+    BOOL isBundled = bv.length && [ver isEqualToString:bv];
+    NSString *dirName = [@"sing-box-" stringByAppendingString:ver];
+    NSString *bin = isBundled ? self.bundled
+                              : [[[self coresDir] stringByAppendingPathComponent:dirName]
+                                    stringByAppendingPathComponent:@"sing-box"];
+    if (!isBundled && ![fm isExecutableFileAtPath:bin])
+        return [self runUpdateTo:ver configPaths:paths status:status message:msg];
+
+    if (status) dispatch_async(dispatch_get_main_queue(), ^{ status(@"Проверка ядра…"); });
+    NSString *scratch = [[self coresDir] stringByAppendingPathComponent:@".check"];
+    BOOL valid = [self validateBinary:bin version:ver paths:paths scratch:scratch message:msg];
+    [fm removeItemAtPath:scratch error:NULL];
+    if (!valid) return NO;
+
+    NSString *prevDir = self.usingUpdatedCore
+        ? [[[self activeCorePath] stringByDeletingLastPathComponent] lastPathComponent] : @"";
+    if (isBundled) {
+        [fm removeItemAtPath:[self recordPath] error:NULL];
+    } else {
+        NSDictionary *rec = @{@"version": ver, @"path": bin, @"sha256": @"",
+                              @"asset": [NSString stringWithFormat:@"sing-box-%@-darwin-amd64-legacy-macos-10.13.tar.gz", ver],
+                              @"installed": @((long long)[[NSDate date] timeIntervalSince1970])};
+        NSData *rj = [NSJSONSerialization dataWithJSONObject:rec options:0 error:nil];
+        if (![rj writeToFile:[self recordPath] atomically:YES]) {
+            *msg = @"Не удалось записать запись об установленном ядре";
+            return NO;
+        }
+    }
+    // The core just left stays on disk (the last one only), so the choice can be flipped back without a download.
+    [self pruneKeeping:@[isBundled ? @"" : dirName, prevDir]];
+    *msg = [NSString stringWithFormat:@"sing-box %@ → %@ выбрано", current.length ? current : @"?", ver];
     return YES;
 }
 
