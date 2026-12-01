@@ -923,14 +923,20 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
         }
     };
 
-    // v0.17.0: the RU profile changes the routing and the DNS block; the config is written (and, for RU, checked
-    // by sing-box itself) before root is asked for. Inbounds, ports and the log level above are the same for
-    // every profile.
-    NSString *bad = nil;
-    if (![self prepareConfig:cfg tag:tag core:singBoxBin ru:ruProfile ruDir:ruDir error:&bad]) {
+    // v0.17.0: the RU profile changes the routing and the DNS block; v0.19.0: the dial to the VPN server goes
+    // through the DPI hop (RKNet). The config is written (and checked by sing-box itself unless it is the
+    // plain one) before root is asked for. Inbounds, ports and the log level above are the same for every
+    // profile.
+    NSString *bad = nil, *hopNote = nil;
+    BOOL hopOff = NO;
+    BOOL hop = [RKNet hopWantedAfterLog:self.logPath autoDisabled:&hopOff];
+    if (hopOff) hopNote = @"обход DPI выключен: подмена пакетов не удалась (см. Логи)";
+    if (![self prepareConfig:cfg tag:tag core:singBoxBin ru:ruProfile ruDir:ruDir hop:hop note:&hopNote error:&bad]) {
         [self setStatus:[NSString stringWithFormat:@"⚠  Конфиг не прошёл проверку: %@", bad ?: @"ошибка"] color:rkRed];
         return;
     }
+
+    if (hopNote.length) [self setStatus:[@"Запуск... · " stringByAppendingString:hopNote] color:rkOrange];
 
     // FIX (roadmap.md #2.3): config.json holds the VLESS UUID and Reality
     // key material for every saved server. writeToFile:atomically: creates
@@ -1274,24 +1280,36 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                        dispatch_get_main_queue(), ^{ [self startVPN]; });
 }
 
-// Builds this connect's config from the plain one: the RU profile swaps in its route + dns, then the config
-// is written. For RU, sing-box checks it (as the user) before root is asked for, so a bad rule set or DNS
-// block shows up as a status line instead of a launch that was going to fail after the password. The plain
-// profile is what has always run: it is written exactly as before and not checked.
+// Builds this connect's config from the plain one: the RU profile swaps in its route + dns; the DPI hop (RKNet,
+// v0.19.0) sends the dial to the VPN server through a local inbound that fakes and fragments the first TLS
+// hello; then the config is written. Whenever it is not the plain config, sing-box checks it (as the user) before
+// root is asked for, so a bad rule set or an option the core does not know shows up as a status line instead of a
+// launch that was going to fail after the password. A core that refuses the hop's options (an older, updated core)
+// gets the config again without the hop: the hop must never be the reason the VPN does not start.
 - (BOOL)prepareConfig:(NSDictionary *)cfg tag:(NSString *)tag core:(NSString *)core ru:(BOOL)ru ruDir:(NSString *)ruDir
-                error:(NSString **)err {
-    NSMutableDictionary *m = [cfg mutableCopy];
-    if (ru) {
-        m[@"route"] = [RURouting routeForProxyTag:tag rulesDirectory:ruDir];
-        m[@"dns"]   = [RURouting dnsForProxyTag:tag yandex:[self yandexDNSOn]];
-    }
-    NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
-    if (!data) { *err = @"не удалось собрать конфиг"; return NO; }
-    [data writeToFile:self.configPath atomically:YES];
+                  hop:(BOOL)hop note:(NSString **)note error:(NSString **)err {
+    BOOL wantHop = hop;
+    for (int pass = 0; pass < 2; pass++) {
+        NSMutableDictionary *m = [cfg mutableCopy];
+        if (ru) {
+            m[@"route"] = [RURouting routeForProxyTag:tag rulesDirectory:ruDir];
+            m[@"dns"]   = [RURouting dnsForProxyTag:tag yandex:[self yandexDNSOn]];
+        }
+        BOOL used = wantHop && [RKNet applyDPIHopToConfig:m proxyTag:tag];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
+        if (!data) { *err = @"не удалось собрать конфиг"; return NO; }
+        [data writeToFile:self.configPath atomically:YES];
 
-    NSString *refused = ru ? [RKNet preflightConfigAtPath:self.configPath core:core] : nil;
-    if (refused) { *err = refused; return NO; }
-    return YES;
+        NSString *refused = (ru || used) ? [RKNet preflightConfigAtPath:self.configPath core:core] : nil;
+        if (refused && used) {
+            if (note) *note = @"ядро не принимает обход DPI, запуск без него";
+            wantHop = NO;
+            continue;
+        }
+        if (refused) { *err = refused; return NO; }
+        return YES;
+    }
+    return NO;
 }
 
 // =============================================================================

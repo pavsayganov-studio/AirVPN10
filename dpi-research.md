@@ -384,3 +384,28 @@ Asked: look at 2dust/v2rayN and igareck/vpn-configs-for-russia for anything usef
 - **[inferred, untested] One idea that is new.** Give the VLESS dial to the server the same fake + fragment treatment by chaining it: the VLESS outbound gets `detour` = a local SOCKS outbound pointing at a SOCKS inbound of the same sing-box, and a route rule for that inbound applies `tls_spoof` (www.google.com, wrong-sequence) + `tls_fragment` and goes `direct`. The Reality ClientHello then passes through the ConnectionManager that does the spoofing. [measured here, Linux build 1.14.3] `sing-box check` accepts such a config (a dummy server). Not run against a filter; it touches VLESS / routing, so it needs the person's explicit OK and a test with a real server first. Open points: whether a fake ClientHello with SNI www.google.com in front of a Reality hello is ignored by the server (a wrong-sequence packet should be dropped by the kernel; not tested), and whether the TSPU's verdict on the VPN IP is made from the first packet at all (an IP drop is beyond any ClientHello trick, section 9).
 - **[source] urltest in the clients.** v2rayN: `interrupt_exist_connections` false, `tolerance` 5000 only in its "fallback" mode; Karing (per the igareck README) switches only when the current node degrades, and says the gstatic `generate_204` URL is sometimes unstable. Relevance: none now - «Авто» was removed in v0.18.1 at the person's request.
 - **Do not (added):** treat the public lists or their counts as evidence of what works from the person's network; propose the chain idea as done or working before a run against a real server; re-add «Авто».
+
+## 14. Update 2026-11-25 (v0.19.0): the DPI hop - built and tested in a lab
+
+The person approved the chain idea of section 13 without a tick. Design and safety nets: handoff section 30.
+
+- **[measured here, Linux build of sing-box 1.14.3, root]** A local lab: a VLESS + Reality + Vision server (its
+  handshake `dest` a local TLS server), a client with the uTLS chrome fingerprint, `curl` through its mixed
+  inbound to a local HTTP server. Plain client: HTTP 200, 5-20 ms. The same client with the hop (`detour` ->
+  SOCKS outbound -> local SOCKS inbound -> route-options `tls_spoof` ya.ru wrong-sequence + `tls_fragment`,
+  fallback delay 40ms -> `direct`): HTTP 200 on every request, no `tls_spoof` error in the log, 50-95 ms per
+  new connection (the loopback ACK comes within 20 ms, so each of the two pauses costs the 40 ms cap). Server
+  given by name and by address: both work (`dns: exchanged` lines are DEBUG). `sing-box check` accepts the
+  config; an unknown key is rejected, which is what makes the "core does not know the option" fallback work.
+- **[not verified]** That the fake packet actually left the interface (no capture was taken); what the TSPU does
+  with a flow that starts with an allowed name; macOS (`pcblist_n` offsets on 10.13, the root helper); the
+  cost on a real route (about 2 round trips per new connection); the effect on this network at all.
+- **[inferred] The fake name.** ya.ru follows the YouTube measurements (S5 opened the key hosts, section 12).
+  The target here is a VPN server, not a YouTube name, so the choice is a guess; a fake equal to the real
+  SNI would fool nothing, so google.com is used then. The community supports the direction (igareck/anti-dpi
+  runs desync against VPN server connections, section 13) but on Windows / Linux with other strategies.
+- **Gate for the next step:** the person's own use. If connections get slower without being more stable,
+  switch the hop off (`RaketaHopOff`) and say so; if the VPN comes up where it did not, note the time of day
+  (section 13, the weekday throttling claim). A log with `tls_spoof setup` means the Mac cannot do the fake.
+- **Do not (added):** claim the hop helps before a run on the person's network says so; widen the hop rule
+  beyond the VPN server (it is a local listener that dials `direct`).

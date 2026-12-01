@@ -1,6 +1,6 @@
 # Raketa — Technical Handoff
 
-**Current version:** v0.18.1
+**Current version:** v0.19.0
 **Platform:** macOS 10.13 (High Sierra) through macOS 12.x (Monterey), Intel x86_64
 **Status:** Production. Fully working, actively used by the owner (Pablo).
 
@@ -1181,3 +1181,31 @@ research that touches them is recorded in dpi-research.md section 13 (chain the 
 applies `tls_spoof` + `tls_fragment`); it is untested.
 
 **Not verified on a Mac:** the shorter profile row (RU + Яндекс DNS), the status line, the build.
+
+
+## 30. v0.19.0: the DPI hop (no tick)
+
+**Asked (2026-11-25):** after the research of section 29 the person approved the one new idea, without a tick
+("you can do it without a tick; I trust you"). This is the one place where the plain profile changed on purpose.
+
+**What it is.** The VLESS outbound gets `detour: raketa-hop` (a SOCKS outbound to 127.0.0.1:hop-port); the same
+sing-box has a SOCKS inbound `raketa-hop-in` on that port. Three rules sit in front of the profile's own rules:
+route-options (`tls_spoof` ya.ru, `wrong-sequence`, `tls_fragment`, `tls_fragment_fallback_delay` 40ms), then
+route `direct` only for the VPN server (by address `ip_cidr`, or `domain` in both spellings), then `reject`.
+Code: RKNet `applyDPIHopToConfig:proxyTag:`; applied in `prepareConfig:` for both profiles (RU too).
+Only a VLESS outbound with TLS and no `detour` and no QUIC transport; anything else is left alone.
+
+**Safety nets.** (1) `sing-box check` runs for every hop config; a core that refuses it (an updated core older
+than 1.14) gets the config again without the hop and the status line says so. (2) The previous run's log
+(last 64 KB) with `tls_spoof setup` (sing-box could not prepare the fake on this Mac) sets `RaketaHopOff` for
+good, with a status note. (3) By hand: `defaults write com.samurai.raketa RaketaHopOff -bool YES`;
+`defaults delete com.samurai.raketa RaketaHopOff` turns it back on.
+
+**Ports.** A fifth stored local port (the hop's); a v0.18.x install keeps its four and gets the fifth added, so
+Telegram's proxy setting stays valid. Pinned ports (`RaketaFixedPorts`): 10812.
+
+**Cost.** Each new connection to the server is cut in 3 TCP pieces and waits for the ACK between them: about
+2 round trips (or 2 x 40 ms when the server answers within 20 ms). Measured in the lab: see dpi-research.md section 14.
+
+**Not verified on a Mac:** the build; that the fake leaves the wire and what the filter does with it; macOS
+(`pcblist_n` offsets, root helper); that the hop helps at all on this network. No change to the YouTube mode.
