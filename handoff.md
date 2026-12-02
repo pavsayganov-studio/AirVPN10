@@ -64,6 +64,7 @@ architecture uses:
 | 10810 | socks | Dedicated listener surfaced to the user as "Telegram MTProxy port" in the UI (in practice it's a plain SOCKS5 listener; Telegram connects to it fine as SOCKS5 despite the labeling) |
 
 ### YouTube / DPI bypass mode (v0.12.0)
+**REMOVED in v0.21.0 (section 32).** The text below, sections 12-16, 20, 22-26 and the YouTube parts of section 3 describe code that no longer exists; they stay as history.
 Optional second mode, independent of the VPN. The VPN code path (config
 generation, `startVPN`, `stopVPN`, routing rules above) is unchanged.
 
@@ -1234,3 +1235,48 @@ Disk: the active core and the one just left are kept (`pruneKeeping:`), so flipp
 **Verified off-device:** the syntax check of CoreUpdater.m / ViewController.m (no new error class); the hop configs
 of v0.19.0 with real 1.14.5 `check` and a live lab. **Not verified on a Mac:** the build, the menu, the download /
 downgrade path, `NSOnState` marks, GitHub rate limits (60 requests/hour without a token; a click spends one).
+
+
+## 32. v0.21.0: YouTube / ByeDPI mode removed, the hop hardened, build.yml reworked
+
+**Asked (2026-12-02):** (1) improve `tls_spoof` + `tls_fragment` "as it is done at the end of 2026" - stable, and faster;
+(2) remove «Авто»; (3) remove the ByeByeDPI feature and its button; and, separately, rework build.yml (the previous
+Actions run got no machine).
+
+**(2) «Авто»:** already removed in v0.18.1 (section 29). Re-checked in the v0.20.0 source: no `urltest`/Auto symbol left.
+Nothing changed.
+
+**(3) What was removed.** The scope was read as the whole YouTube mode, because its three controls, the quick-menu item,
+ciadpi, the strategy search and the M/S candidates are one feature, and nothing in it ever opened youtube.com or a
+googlevideo host (dpi-research.md sections 9-12). Gone: `DPIEngine.m/.h`, the row `[🔍][▶ Смотреть YouTube][▾]`
+(layout reflows: `RKTopDock` = speed button + gap, `RKHeight` 447 -> 384), `config-yt.json`, the quick-menu item
+«Обход YouTube (DPI)», the helper verbs `search-start` / `search-stop`, `RKNet dpiPort`, the ciadpi build, the `dpi/` site
+lists, the «ciadpi» note in the «Ядра» menu. `ytSetTitle:` / `ytMenuNote:` were generic helpers and are now
+`rkSetTitle:` / `rkMenuNote:`. **Kept:** the hop (RKNet), the five-slot stored ports array (slot 3 is unused, so Telegram's
+stored proxy setting stays valid), the core choice, `rootRun:` and the session helper (`core-start`, `core-stop`,
+`proxy-off`). **First launch of 0.21.0:** `removeLegacyYouTubeLeftovers:` deletes `config-yt.json`, `dpi.pid`, `dpi_*` from
+Application Support and the `RaketaDPIStrategy` key once (and `pkill -x ciadpi` only when `dpi.pid` existed).
+
+**(1) The hop - what the end of 2026 looks like (source: dpi-research.md section 16).** Upstream did not move:
+`common/tlsspoof` and `common/tlsfragment` are identical in 1.14.5, 1.14.7 and 1.15.0-alpha.16. So there is no new
+mechanism to adopt. What changed in the app:
+- *Stability.* Since v0.19.0 one `tls_spoof setup` line in the log switched the hop off for good. That string also wraps
+  `connection ... not found in pcblist_n`, the PCB lookup of one connection - a race (the socket already closed), not a
+  statement about the Mac. Now: one structural refusal (raw socket, sysctl, unsupported method, address family) switches it
+  off at once; the lookup miss needs five lines in the last 64 KB (a kernel-layout mismatch repeats on every connection).
+- *Performance, as knobs, default unchanged.* `RaketaHopDelayMs` (5-500, default 40), `RaketaHopRecord` (TLS-record
+  fragments: one write, no ACK waits; the mode the sing-box docs recommend first), `RaketaHopMethod`, `RaketaHopFake`.
+  All validated, invalid = default; the default config is byte-for-byte v0.20.0's. No default was lowered: the lowest
+  value measured on the person's network is 40 ms (S7, dpi-research.md section 11); fake + record-fragment alone
+  (old S2) did not open anything there. Whether the VPN server's filter differs is unknown: that is what the knobs are for.
+- *Core:* stays 1.14.5 (1.14.7 is the newest stable; the files above are unchanged, the diff of `route/conn.go` is a
+  network-strategy signature).
+
+**build.yml.** The run got no machine: `macos-latest` has meant macOS 26 (arm64) since June 2026 and a runner can queue;
+a stuck run also holds the `raketa-release` concurrency group. Now: the runner is an input (`macos-15` default, also
+`macos-26`, `macos-latest`, `macos-15-intel`, `macos-26-intel`); a Linux `check` job runs first (version format, hash
+formats, `bash -n rkhelper.sh`, `lint_objc.sh`, and `SOURCES` = the repo's `.m` files); retries on every download;
+no ciadpi; `-O2`; the Verify step asserts the removed pieces are not in the bundle; a step summary with size and sha256.
+
+**Not verified on a Mac:** the build (`-O2` is the one new compiler flag), the layout of the shorter window, the cleanup,
+the menus; that the hop helps at all on this network. **Verified off-device:** see the delivery message.

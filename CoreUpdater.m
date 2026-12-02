@@ -351,8 +351,7 @@ static BOOL RKDownload(NSURL *url, NSString *dest) {
         *msg = [NSString stringWithFormat:@"Ядро %@ не запускается на этой macOS: %@", ver, RKFirstLine(out)];
         return NO;
     }
-    // 2. It must accept the configs the app writes. A trivial config always; the real ones (config.json /
-    //    config-yt.json) when they exist. This is what stops a release that removed a field the app still emits -
+    // 2. It must accept the configs the app writes. A trivial config always; the real one (config.json) when it exists. This is what stops a release that removed a field the app still emits -
     //    the 1.14 DNS format was such a case.
     [fm createDirectoryAtPath:scratch withIntermediateDirectories:YES attributes:nil error:NULL];
     NSString *mini = [scratch stringByAppendingPathComponent:@"min.json"];

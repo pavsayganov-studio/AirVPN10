@@ -436,3 +436,35 @@ The person approved the chain idea of section 13 without a tick. Design and safe
   1.14.3 archive reproduces the pinned `5deb29ed...d112`.
 - **Do not (added):** propose mihomo / Clash cores again without a measured reason; bump the core without recomputing
   the archive hash and re-running `check` on the generated configs.
+
+
+## 16. Update 2026-12-02 (v0.21.0): tls_spoof + tls_fragment at the end of 2026, read in source
+
+- **[source] sing-box tags (git ls-remote, 2026-12-02).** Newest stable v1.14.7; 1.15.0 is alphas (alpha.16).
+  `diff -r` of `common/tlsspoof` and `common/tlsfragment` between v1.14.5, v1.14.7 and v1.15.0-alpha.16: **identical**.
+  `route/conn.go` 1.14.5 -> 1.14.7: only the parallel-dial signature (network strategy). `option/rule_action.go` /
+  `option/tls.go` 1.14.7 -> alpha.16: whitespace (gofmt). No new spoof method, no repeat count, no new fragment mode.
+- **[source: docs, sing-box.sagernet.org rule_action / tls]** `tls_fragment`: "due to poor performance, try
+  `tls_record_fragment` first, and only apply to server names known to be blocked"; on Linux, Apple platforms and
+  Windows the wait between pieces is detected from the ACK, otherwise `tls_fragment_fallback_delay`. `tls_spoof`: Linux,
+  macOS, Windows, root on macOS; macOS methods wrong-sequence / wrong-checksum / wrong-ack / wrong-md5.
+- **[source] How the cost arises on macOS (`tlsfragment/conn.go`, `wait_darwin.go`).** The first write of the dialed
+  connection (the Reality ClientHello, through the hop) is cut at a random point inside each label of the SNI except the
+  public suffix: `ya.ru` -> 1 cut (2 pieces), `www.microsoft.com` -> 2 cuts. After each piece `writeAndWaitAck` polls
+  `SO_NWRITE` every 10 ms until the data is acknowledged, and if that took <= 20 ms it sleeps `fallbackDelay` on top
+  (a transparent proxy would ACK locally). So per new connection: about one RTT rounded up to 10 ms per cut, plus the
+  fallback delay per cut on a near server. `tls_record_fragment` alone writes once with no wait. [inferred] A new
+  connection to the server costs (cuts x (RTT + up to 40 ms)); VLESS without mux opens one per proxied connection.
+  Not measured on macOS: the sandbox has Linux only.
+- **[source] Failure strings (`route/conn.go:149`, `raw_darwin.go`).** Every refusal to prepare the fake is logged as
+  `tls_spoof setup: <cause>`. Causes: `open AF_INET6 SOCK_RAW`, `bind`, `sysctl kern.osrelease`, `sysctl
+  net.inet.tcp.pcblist_n`, `unexpected kern.osrelease format`, `wrong-timestamp is not supported on macOS`, address
+  family / conn type errors - structural; and `connection <src>-><dst> not found in pcblist_n` - the lookup of one
+  connection. The v0.19.0 rule "one `tls_spoof setup` line switches the hop off for good" therefore also fired on a
+  one-off race. v0.21.0 separates the two (handoff section 32).
+- **[inferred] Why no default was changed.** The only measured evidence on this network: fake + TCP fragments with a 40 ms
+  cap opened more hosts than with the 500 ms default (S7 8/19 vs S1 6/19, sections 9 and 11); fake + record fragments
+  alone opened nothing (section 9). The VPN server is a different target, so the knobs exist to test it (`RaketaHopRecord`
+  first: if the VPN still comes up, the hop got cheaper for free).
+- **Do not (added):** lower the delay or switch to record fragments by default without a run on the person's network;
+  treat the lookup miss as proof that the Mac cannot spoof; re-add the YouTube mode or ciadpi.

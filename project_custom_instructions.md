@@ -2,8 +2,8 @@
 
 Raketa — a menu-bar VPN client for macOS (Objective-C + AppKit, no Xcode project file,
 compiled via raw `clang` in GitHub Actions). Wraps sing-box v1.14.5 with VLESS+Reality+uTLS.
-A second mode, "Смотреть YouTube", sends only YouTube domains through a user-level `ciadpi`
-(DPI bypass) instead of the VPN. Repo: https://github.com/pavsayganov-studio/AirVPN10 (public).
+A second mode, "Смотреть YouTube" (a user-level `ciadpi`), existed until v0.20.0 and was removed in v0.21.0 (handoff §32).
+Repo: https://github.com/pavsayganov-studio/AirVPN10 (public).
 Full history, architecture and design system live in `handoff.md`; everything learned about DPI
 bypass lives in `dpi-research.md`. Current state: v0.15.0 (adds «Ускориться» and one password per app session — handoff §22; the DPI facts
 below are as of v0.14.2) — the DPI search works and logs where
@@ -15,7 +15,7 @@ macOS icon grid) and a drawn paper plane on the Telegram button (handoff §17, d
 
 1. **Code source of truth = the repo, not an attachment.** In the sandbox run
    `git clone --depth 50 https://github.com/pavsayganov-studio/AirVPN10` (github.com is reachable).
-   If a repomix/zip is attached, first check it is Raketa (contains `DPIEngine.m`, `Info.plist`
+   If a repomix/zip is attached, first check it is Raketa (contains `RKNet.m`, `Info.plist`
    with `com.samurai.raketa`); a repomix of a different project was once uploaded by mistake —
    if it is not Raketa, say so in one line and use the clone. If the clone fails, ask for a
    repomix of THIS repo.
@@ -25,7 +25,7 @@ macOS icon grid) and a drawn paper plane on the Telegram button (handoff §17, d
    Do not re-research what `dpi-research.md` already holds — research only what is newer.
 4. Dev tools in the repo (do not recreate them): `tools/test_patch.sh PATCH.py [SOURCE]` runs a
    patch script end-to-end in a scratch clone with a local bare origin; `tools/objc_diffcheck.sh
-   [BASE_REF] [FILE]` is an off-device clang syntax check (FILE = DPIEngine.m by default, also
+   [BASE_REF] [FILE]` is an off-device clang syntax check (FILE = RKNet.m by default, also
    AppDelegate.m / ViewController.m) on the legacy GNUstep runtime: a baseline of platform errors
    always remains, pass = no NEW error class. macOS-only API names GNUstep lacks (e.g.
    `NSCompositingOperationClear`, `NSButton.imageScaling`) show up as NEW CLASS — check them against
@@ -89,9 +89,9 @@ and analysis: English.
 
 ## DPI work — current decision
 
-v0.14.2: the ciadpi stream-cutting strategies (M) are recorded as NOT working on macOS and frozen.
-Fake-ClientHello injection is now done by sing-box 1.14 itself (`tls_spoof`, root; candidates S1–S8,
-found in sing-box's source on 2026-10-14) - the planned lab tool and ciadpi patch are not needed.
-Next gate: the `#S…` lines and the `sb log:` block of the search log (`dpi_search.log`). If no S
-passes, fallback path B (YouTube through the VLESS outbound) only with the person's OK.
-Details, specs and what not to do: `dpi-research.md` §5–8.
+v0.21.0: the YouTube mode (ciadpi, the strategy search, the S/M candidates) is removed; nothing in it opened youtube.com or
+googlevideo. What stays: the hop (sing-box `tls_spoof` + `tls_fragment` on the handshake with the VPN server, RKNet.m; handoff
+§30, §32). Upstream sing-box did not change these two between 1.14.5 and 1.15.0-alpha.16 (dpi-research.md §16); the hop has
+validated tuning keys (RaketaHopDelayMs, RaketaHopRecord, RaketaHopMethod, RaketaHopFake). Do not change the defaults without a run
+on the person's network. Path B (YouTube through the VLESS outbound) only with the person's OK.
+Details, specs and what not to do: `dpi-research.md` §5–16.

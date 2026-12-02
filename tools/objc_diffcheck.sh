@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Off-device syntax check of DPIEngine.m (Foundation-only) on Linux, for Claude's sandbox.
+# Off-device syntax check of RKNet.m (Foundation-only) on Linux, for Claude's sandbox.
 #
 # There is no macOS here, so this cannot prove the code compiles. It compiles the working-tree
 # file and a baseline (default: HEAD) with clang on the legacy GNUstep runtime and reports only
@@ -7,14 +7,14 @@
 # subscripting, no NSURLSession/SystemConfiguration), so "same classes as before" is the pass
 # criterion; a typo, a missing ivar or an undeclared identifier shows up as a new class.
 #
-# Usage:  tools/objc_diffcheck.sh [BASE_REF=HEAD] [FILE=DPIEngine.m]
+# Usage:  tools/objc_diffcheck.sh [BASE_REF=HEAD] [FILE=RKNet.m]
 # FILE may also be AppDelegate.m or ViewController.m (AppKit via GNUstep-gui: a much larger baseline of
 # platform errors, e.g. 150 for ViewController.m, but a new class is still a real signal; macOS-only
 # API names GNUstep lacks, such as NSCompositingOperationClear, show up as "NEW CLASS" - check them
 # against Apple docs before treating them as bugs).
 # Exit 0 = no new error class; 1 = new class(es); 2 = toolchain problem.
 set -euo pipefail
-BASE="${1:-HEAD}"; FILE="${2:-DPIEngine.m}"; HDR="${FILE%.m}.h"
+BASE="${1:-HEAD}"; FILE="${2:-RKNet.m}"; HDR="${FILE%.m}.h"
 ROOT="$(git rev-parse --show-toplevel)"
 GCCINC="$(ls -d /usr/lib/gcc/x86_64-linux-gnu/*/include 2>/dev/null | tail -1 || true)"
 

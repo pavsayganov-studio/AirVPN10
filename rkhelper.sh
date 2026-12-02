@@ -17,8 +17,6 @@
 #   core-start  IFACE MPORT SPORT BIN CFG LOG   kill sing-box, system proxy -> 127.0.0.1, start sing-box; OK <pid>
 #   core-stop   IFACE                           kill sing-box, system proxy off
 #   proxy-off   IFACE                           system proxy off
-#   search-start BIN CFG LOG                    sing-box for the DPI search, no killall, self-destruct in 10 min; OK <pid>
-#   search-stop PID                             kill that pid if it is a sing-box
 #   quit                                        leave
 #
 # No polling: the loop blocks in `read -t 120` on a FIFO opened O_RDWR (so it never sees EOF); the
@@ -96,19 +94,6 @@ do_verb() {
   proxy-off)
     [ $# -eq 1 ] && iface_ok "$1" || { err args; return; }
     proxy_off "$1"
-    ok "";;
-  search-start)
-    [ $# -eq 3 ] || { err args; return; }
-    bin_ok "$1" && sup_ok "$2" && sup_ok "$3" || { err path; return; }
-    fresh_log "$3" || { err log; return; }
-    "$1" run -c "$2" >> "$3" 2>&1 < /dev/null &
-    local p=$!
-    # Self-destruct: an app that dies mid-search must not leave a root SOCKS listener behind.
-    ( sleep 600; case "$(ps -p "$p" -o comm= 2>/dev/null)" in *sing-box) kill "$p";; esac ) >/dev/null 2>&1 < /dev/null &
-    ok "$p";;
-  search-stop)
-    [ $# -eq 1 ] && case "$1" in ''|*[!0-9]*) false;; *) [ "$1" -gt 1 ];; esac || { err args; return; }
-    case "$(ps -p "$1" -o comm= 2>/dev/null)" in *sing-box) kill "$1" 2>/dev/null;; esac
     ok "";;
   *) err verb;;
   esac

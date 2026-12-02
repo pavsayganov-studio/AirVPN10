@@ -1,5 +1,5 @@
 name: Build Raketa
-run-name: Build Raketa v${{ inputs.version }}${{ inputs.dry_run && ' (dry run)' || '' }}
+run-name: Build Raketa v${{ inputs.version }} on ${{ inputs.runner }}${{ inputs.dry_run && ' (dry run)' || '' }}
 
 on:
   workflow_dispatch:
@@ -13,12 +13,26 @@ on:
         required: false
         type: boolean
         default: false
+      # The app is cross-compiled for x86_64 / macOS 10.13, so any of these builds it. If GitHub does not hand out
+      # a machine (the run sits at "Waiting for a runner"), cancel it and run again with another label.
+      runner:
+        description: "Раннер macOS (если один не выдаётся — отмените запуск и выберите другой)"
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
 
 # Deny everything by default; each job below asks only for what it needs.
 permissions: {}
 
 # One release at a time. Never cancel a run halfway: a half-published release
-# is worse than a queued one.
+# is worse than a queued one. (A run that is stuck in the queue holds this group: cancel it in the Actions tab
+# before starting another, or the new one waits behind it.)
 concurrency:
   group: raketa-release
   cancel-in-progress: false
@@ -28,20 +42,54 @@ env:
   # To update both lines: shasum -a 256 sing-box-<ver>-darwin-amd64-legacy-macos-10.13.tar.gz
   SING_BOX_VERSION: v1.14.5
   SING_BOX_SHA256: 522d57606beecc2147954b476df7e25f5ffd2cde9a005c12db8dd48762578ae8
-  BYEDPI_SHA: ba532298de7b28cfe854aea83d061369d13ca290
   # RU routing profile (v0.17.0): the sing-box rule sets of the RoscomVPN projects, pinned by commit like the
-  # core and ciadpi. To refresh the lists, bump both SHAs (HEAD of each repo) and release.
+  # core. To refresh the lists, bump both SHAs (HEAD of each repo) and release.
   RU_GEOSITE_SHA: 300324058785ffab06df8725e18969f835d73618
   RU_GEOIP_SHA: 242734ebb9927706d21ac1bf7fc5b60d6c427193
+  # Every .m file of the app. The pre-flight job fails when this list and the repository disagree, so a new
+  # source file can never be forgotten here (the classic "undefined symbols" release failure).
+  SOURCES: main.m AppDelegate.m ViewController.m CoreUpdater.m RKSubscription.m RKRoot.m MaintenanceEngine.m RURouting.m RKNet.m
 
 defaults:
   run:
     shell: bash                  # = bash -eo pipefail {0}
 
 jobs:
+  # Fast, on a Linux machine (these are plentiful): catches the mistakes that would otherwise cost a macOS run.
+  check:
+    name: Pre-flight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Static checks
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          RAW="${VERSION_INPUT#v}"
+          [[ "$RAW" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            || { echo "::error::Неверный формат версии: '$RAW'. Нужно X.Y.Z, например 0.13.0"; exit 1; }
+          [[ "$SING_BOX_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::SING_BOX_SHA256 is not a SHA-256"; exit 1; }
+          [[ "$RU_GEOSITE_SHA" =~ ^[0-9a-f]{40}$ && "$RU_GEOIP_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::an RU_*_SHA is not a commit hash"; exit 1; }
+          bash -n rkhelper.sh
+          python3 -m py_compile generate_icon.py
+          bash tools/lint_objc.sh
+          diff <(ls *.m | sort) <(tr ' ' '\n' <<< "$SOURCES" | sort) \
+            || { echo "::error::SOURCES in build.yml and the .m files of the repository differ"; exit 1; }
+          for f in Info.plist AppIcon.svg rkhelper.sh; do test -f "$f"; done
+          echo "pre-flight OK"
+
   build:
     name: Build (macOS 10.13 target)
-    runs-on: macos-latest
+    needs: check
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -83,6 +131,7 @@ jobs:
           fi
           echo "version=${RAW}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}"     >> "$GITHUB_OUTPUT"
+          echo "runner: ${RUNNER_NAME} / $(sw_vers -productVersion) / $(uname -m) / $(clang --version | head -1)"
 
       # ── sing-box core: the official macOS 10.13 build, pinned by SHA-256 ───
       # SagerNet publishes "darwin-amd64-legacy-macos-10.13" (x86_64, built with a patched Go
@@ -92,7 +141,8 @@ jobs:
         run: |
           VER="${SING_BOX_VERSION#v}"
           ASSET="sing-box-${VER}-darwin-amd64-legacy-macos-10.13.tar.gz"
-          curl -fsSL --retry 3 -o "$ASSET" \
+          # --retry-all-errors: a flaky CDN answer (5xx, reset) is the usual reason for a red run, not a bad release
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 --max-time 300 -o "$ASSET" \
             "https://github.com/SagerNet/sing-box/releases/download/${SING_BOX_VERSION}/${ASSET}"
           echo "${SING_BOX_SHA256}  ${ASSET}" | shasum -a 256 -c -
           tar -xzf "$ASSET"
@@ -100,41 +150,17 @@ jobs:
           chmod +x sing-box
           file sing-box
 
-      # ── ByeDPI (optional component for the YouTube feature) ────────────────
-      - name: Restore ciadpi cache
-        id: cache-dpi
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ciadpi
-          key: ciadpi-${{ env.BYEDPI_SHA }}-x86_64-macos10.13-v1
-
-      # If this step fails the job continues and the app is built without it
-      # (the YouTube row then shows "движок не найден"). It must never be able
-      # to block a VPN release.
-      - name: Build ByeDPI (ciadpi)
-        if: steps.cache-dpi.outputs.cache-hit != 'true'
-        continue-on-error: true
-        run: |
-          git clone https://github.com/hufrea/byedpi.git dpi-build
-          cd dpi-build
-          git checkout "$BYEDPI_SHA"
-          test "$(git rev-parse HEAD)" = "$BYEDPI_SHA"
-          make CC="clang -arch x86_64 -mmacosx-version-min=10.13" \
-            || { make clean; make CC="clang -arch x86_64 -mmacosx-version-min=10.13" \
-                  CFLAGS="-I. -O2 -std=gnu99 -w"; }
-          cp ciadpi ../ciadpi
-          file ../ciadpi
-
       # ── RU routing profile: rule sets (.srs) of roscomvpn-geosite / roscomvpn-geoip, pinned by commit ───
       # Twenty files: 19 geosite categories + the geoip `direct` list. geosite `private` is NOT used: the
       # published .srs holds plain words ("lan", "test") as substring keywords (RURouting.m says why).
       - name: Fetch RU rule sets
         run: |
           set -euo pipefail
+          retry() { local i; for i in 1 2 3 4; do "$@" && return 0; sleep $((i * 5)); done; return 1; }
           fetch() {  # REPO SHA
             git init -q "$1"
             git -C "$1" remote add origin "https://github.com/hydraponique/$1.git"
-            git -C "$1" fetch -q --depth 1 origin "$2"
+            retry git -C "$1" fetch -q --depth 1 origin "$2"
             git -C "$1" checkout -q FETCH_HEAD
             test "$(git -C "$1" rev-parse HEAD)" = "$2"
           }
@@ -155,6 +181,7 @@ jobs:
           # --break-system-packages: required on macOS runners (PEP 668)
           pip3 install cairosvg --quiet --break-system-packages
           python3 generate_icon.py
+          test -s AppIcon.icns
 
       - name: Compile app
         env:
@@ -173,25 +200,17 @@ jobs:
           cp AppIcon.icns Raketa.app/Contents/Resources/AppIcon.icns
           cp sing-box     Raketa.app/Contents/Resources/sing-box
           chmod +x        Raketa.app/Contents/Resources/sing-box
-          if [ -f ciadpi ]; then
-            cp ciadpi Raketa.app/Contents/Resources/ciadpi
-            chmod +x  Raketa.app/Contents/Resources/ciadpi
-          else
-            echo "::warning::ciadpi was not built - the YouTube feature will be disabled"
-          fi
-          mkdir -p Raketa.app/Contents/Resources/dpi
-          cp dpi/youtube.sites dpi/googlevideo.sites \
-             Raketa.app/Contents/Resources/dpi/
           cp rkhelper.sh Raketa.app/Contents/Resources/rkhelper.sh
           mkdir -p Raketa.app/Contents/Resources/ru
           cp ru-rules/*.srs Raketa.app/Contents/Resources/ru/
-          clang -fobjc-arc \
+          # -O2 (v0.21.0): the app was built unoptimised before; CPU use is the project's first priority.
+          # shellcheck disable=SC2086  # SOURCES is a space-separated list on purpose
+          clang -fobjc-arc -O2 \
             -framework Cocoa \
             -framework SystemConfiguration \
             -arch x86_64 -mmacosx-version-min=10.13 \
             -o Raketa.app/Contents/MacOS/Raketa \
-            main.m AppDelegate.m ViewController.m DPIEngine.m CoreUpdater.m RKSubscription.m \
-            RKRoot.m MaintenanceEngine.m RURouting.m RKNet.m
+            $SOURCES
           codesign --force --deep -s - Raketa.app
 
       # Fail the build, not the user's Mac: the whole point of this project is
@@ -204,23 +223,33 @@ jobs:
           grep -Eq "(version|minos) 10\.13" min-os.txt
           codesign --verify --deep --strict Raketa.app
           test "$(ls Raketa.app/Contents/Resources/ru | wc -l | tr -d ' ')" = "20"
+          test -f Raketa.app/Contents/Resources/rkhelper.sh
+          # The removed YouTube mode must not come back by accident (v0.21.0).
+          test ! -e Raketa.app/Contents/Resources/ciadpi
+          test ! -e Raketa.app/Contents/Resources/dpi
           # The core too: a Go core built for a newer macOS passes `lipo` and dies on 10.13.
           CORE=Raketa.app/Contents/Resources/sing-box
           test "$(lipo -archs "$CORE")" = "x86_64"
           otool -l "$CORE" | grep -A3 -E "LC_VERSION_MIN_MACOSX|LC_BUILD_VERSION" | tee core-min-os.txt
           grep -Eq "(version|minos) 10\.13" core-min-os.txt
-          for f in sing-box ciadpi; do
-            [ -f "Raketa.app/Contents/Resources/$f" ] && lipo -archs "Raketa.app/Contents/Resources/$f"
-          done || true
 
       - name: Package
         env:
           TAG: ${{ steps.version.outputs.tag }}
+          RUNNER_LABEL: ${{ inputs.runner }}
         run: |
           mkdir dist
           zip -qry "dist/Raketa-macOS-10.13-${TAG}.zip" Raketa.app
           (cd dist && shasum -a 256 "Raketa-macOS-10.13-${TAG}.zip" > "Raketa-macOS-10.13-${TAG}.zip.sha256")
           cat dist/*.sha256
+          {
+            echo "### Сборка ${TAG}"
+            echo
+            echo "- раннер: \`${RUNNER_LABEL}\` ($(sw_vers -productVersion), $(uname -m))"
+            echo "- ядро sing-box: \`${SING_BOX_VERSION}\`"
+            echo "- архив: $(du -h "dist/Raketa-macOS-10.13-${TAG}.zip" | cut -f1)"
+            echo "- sha256: \`$(cut -d' ' -f1 "dist/Raketa-macOS-10.13-${TAG}.zip.sha256")\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -234,7 +263,7 @@ jobs:
     name: Publish release
     needs: build
     if: ${{ !inputs.dry_run }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write            # creates the tag and the release

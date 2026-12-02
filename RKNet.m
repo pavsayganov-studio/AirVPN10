@@ -6,7 +6,7 @@
 #import <unistd.h>
 #import <stdlib.h>
 
-static NSString *const kPortsKey = @"RaketaLocalPorts";   // @[socks, mixed, tg, dpi, hop]
+static NSString *const kPortsKey = @"RaketaLocalPorts";   // @[socks, mixed, tg, (unused since v0.21.0), hop]
 static NSString *const kFixedKey = @"RaketaFixedPorts";   // YES: 10808 / 10809 / 10810 / 10811 / 10812
 // Below macOS's ephemeral range (49152...), above the well-known and default-proxy ports.
 static const unsigned kPortLo = 20000, kPortSpan = 29000;
@@ -81,8 +81,6 @@ static NSArray<NSNumber *> *RKPorts(void) {
     *tg    = [[p objectAtIndex:2] integerValue];
 }
 
-+ (int)dpiPort { return [[RKPorts() objectAtIndex:3] intValue]; }
-
 + (NSString *)preflightConfigAtPath:(NSString *)path core:(NSString *)corePath {
     if (![[NSFileManager defaultManager] isExecutableFileAtPath:corePath]) return nil;
     NSTask *t = [[NSTask alloc] init];
@@ -122,6 +120,39 @@ static NSString *const kHopOffKey  = @"RaketaHopOff";   // YES: no hop (set by h
 static NSString *const kHopInTag   = @"raketa-hop-in";
 static NSString *const kHopOutTag  = @"raketa-hop";
 static NSString *const kHopFakeSNI = @"ya.ru";           // dpi-research.md section 12: S5 (ya.ru) beat google.com and max.ru
+// v0.21.0: tunables, all optional and validated; a missing or invalid value means the default, and the default
+// config is byte-for-byte the one of v0.20.0. `defaults write com.samurai.raketa <key> ...`; `defaults delete` undoes.
+static NSString *const kHopDelayKey  = @"RaketaHopDelayMs";   // integer 5...500, default 40: the pause between pieces
+static NSString *const kHopMethodKey = @"RaketaHopMethod";    // wrong-sequence (default) | wrong-checksum | wrong-ack | wrong-md5
+static NSString *const kHopRecordKey = @"RaketaHopRecord";    // -bool YES: TLS-record fragments instead of TCP pieces
+static NSString *const kHopFakeKey   = @"RaketaHopFake";      // the fake ClientHello's server name, default ya.ru
+
+// WHY 5...500: sing-box treats 0 as "use the 500 ms default", and a value above the default only slows the dial.
+static long RKHopDelayMs(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kHopDelayKey];
+    long n = -1;
+    if ([v isKindOfClass:[NSNumber class]]) n = [v longValue];
+    else if ([v isKindOfClass:[NSString class]]) {          // `defaults write ... 20` without -int stores a string
+        NSInteger i = 0; NSScanner *sc = [NSScanner scannerWithString:v];
+        if ([sc scanInteger:&i] && [sc isAtEnd]) n = (long)i;
+    }
+    return (n >= 5 && n <= 500) ? n : 40;
+}
+// The four methods sing-box 1.14 can run on macOS (wrong-timestamp cannot: raw_darwin.go refuses it).
+static NSString *RKHopMethod(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kHopMethodKey];
+    NSArray *ok = [NSArray arrayWithObjects:@"wrong-sequence", @"wrong-checksum", @"wrong-ack", @"wrong-md5", nil];
+    return ([v isKindOfClass:[NSString class]] && [ok containsObject:v]) ? v : @"wrong-sequence";
+}
+static NSString *RKHopFake(void) {
+    id v = [[NSUserDefaults standardUserDefaults] objectForKey:kHopFakeKey];
+    if (![v isKindOfClass:[NSString class]]) return kHopFakeSNI;
+    NSString *s = [[v stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet];
+    if (s.length < 3 || s.length > 253 || [s rangeOfCharacterFromSet:bad].location != NSNotFound ||
+        [s hasPrefix:@"."] || [s hasSuffix:@"."] || [s rangeOfString:@"."].location == NSNotFound) return kHopFakeSNI;
+    return s;
+}
 
 + (int)hopPort { return [[RKPorts() objectAtIndex:4] intValue]; }
 
@@ -129,9 +160,14 @@ static NSString *const kHopFakeSNI = @"ya.ru";           // dpi-research.md sect
     if (autoDisabled) *autoDisabled = NO;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     if ([ud boolForKey:kHopOffKey]) return NO;
-    // The previous run's log (it is rewritten at every start). "tls_spoof setup" is sing-box's refusal to prepare
-    // the fake on this machine (raw socket / the kernel's connection table): it kills every connection that asks
-    // for the spoof, so one such line switches the hop off for good; a transient network error never says it.
+    // The previous run's log (it is rewritten at every start). sing-box prefixes every refusal to prepare the fake
+    // with "tls_spoof setup". Two kinds exist (route/conn.go, common/tlsspoof/raw_darwin.go, 1.14.5-1.14.7):
+    //  * structural - no raw socket, the sysctl failed, an unsupported method, a bad address family: the Mac cannot
+    //    do the fake and EVERY connection that asks for it dies, so ONE such line switches the hop off for good;
+    //  * "connection ... not found in pcblist_n" - the PCB lookup of ONE connection (it had already closed, or the
+    //    kernel table layout differs). One of them is a race and says nothing about the Mac; a layout mismatch
+    //    repeats on every connection, so five in the last 64 KB switch the hop off as well.
+    // A transient network error never carries the prefix. (v0.19.0 switched off on a single line of either kind.)
     NSFileHandle *fh = logPath.length ? [NSFileHandle fileHandleForReadingAtPath:logPath] : nil;
     if (!fh) return YES;
     unsigned long long size = [fh seekToEndOfFile];
@@ -140,7 +176,14 @@ static NSString *const kHopFakeSNI = @"ya.ru";           // dpi-research.md sect
     [fh closeFile];
     // Latin-1 never fails on a tail that starts in the middle of a UTF-8 character.
     NSString *s = tail.length ? [[NSString alloc] initWithData:tail encoding:NSISOLatin1StringEncoding] : nil;
-    if (s && [s rangeOfString:@"tls_spoof setup"].location != NSNotFound) {
+    NSUInteger structural = 0, race = 0;
+    if (s) {
+        for (NSString *l in [s componentsSeparatedByString:@"\n"]) {
+            if ([l rangeOfString:@"tls_spoof setup"].location == NSNotFound) continue;
+            if ([l rangeOfString:@"not found in pcblist_n"].location != NSNotFound) race++; else structural++;
+        }
+    }
+    if (structural >= 1 || race >= 5) {
         [ud setBool:YES forKey:kHopOffKey];
         [ud synchronize];
         if (autoDisabled) *autoDisabled = YES;
@@ -185,8 +228,9 @@ static NSString *const kHopFakeSNI = @"ya.ru";           // dpi-research.md sect
     else { key = @"domain"; NSString *low = [host lowercaseString]; val = [host isEqualToString:low] ? @[host] : @[host, low]; }
 
     NSString *real = [tls objectForKey:@"server_name"];
-    NSString *fake = ([real isKindOfClass:[NSString class]] && [real caseInsensitiveCompare:kHopFakeSNI] == NSOrderedSame)
-                   ? @"www.google.com" : kHopFakeSNI;   // a fake that equals the real name fools nothing
+    NSString *want = RKHopFake();
+    NSString *fake = ([real isKindOfClass:[NSString class]] && [real caseInsensitiveCompare:want] == NSOrderedSame)
+                   ? @"www.google.com" : want;   // a fake that equals the real name fools nothing
     int port = [self hopPort];
     NSNumber *portNum = [NSNumber numberWithInt:port];
     NSArray *hopIn = @[kHopInTag];
@@ -196,12 +240,24 @@ static NSString *const kHopFakeSNI = @"ya.ru";           // dpi-research.md sect
     [allow setObject:val forKey:key];
     [allow setObject:@"route" forKey:@"action"];
     [allow setObject:@"direct" forKey:@"outbound"];
+    // The same combination S3 / S5 opened hosts with (dpi-research.md sections 9, 12): a fake ClientHello that
+    // the server drops (wrong TCP sequence), then the real one in pieces. The fallback delay caps the pause between
+    // pieces when the ACK comes back within 20 ms (a near server): sing-box would wait its 500 ms default.
+    // RaketaHopRecord swaps the TCP pieces for TLS-record fragments: one write, no ACK wait, the cheaper mode the
+    // sing-box docs name first. The two options exclude each other (`sing-box check` refuses both).
+    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+    [opts setObject:hopIn forKey:@"inbound"];
+    [opts setObject:@"route-options" forKey:@"action"];
+    [opts setObject:fake forKey:@"tls_spoof"];
+    [opts setObject:RKHopMethod() forKey:@"tls_spoof_method"];
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:kHopRecordKey]) {
+        [opts setObject:[NSNumber numberWithBool:YES] forKey:@"tls_record_fragment"];
+    } else {
+        [opts setObject:[NSNumber numberWithBool:YES] forKey:@"tls_fragment"];
+        [opts setObject:[NSString stringWithFormat:@"%ldms", RKHopDelayMs()] forKey:@"tls_fragment_fallback_delay"];
+    }
     NSMutableArray *rules = [NSMutableArray arrayWithObjects:
-        // The same combination S3 / S5 opened hosts with (dpi-research.md sections 9, 12): a fake ClientHello that
-        // the server drops (wrong TCP sequence), then the real one in pieces. The 40 ms cap keeps a near server
-        // from the default 500 ms wait between pieces.
-        @{@"inbound": hopIn, @"action": @"route-options", @"tls_spoof": fake, @"tls_spoof_method": @"wrong-sequence",
-          @"tls_fragment": [NSNumber numberWithBool:YES], @"tls_fragment_fallback_delay": @"40ms"},
+        opts,
         allow,
         @{@"inbound": hopIn, @"action": @"reject"},
         nil];

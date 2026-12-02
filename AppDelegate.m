@@ -153,19 +153,13 @@ static NSImage *RKRocketGlyph(void) {
 - (void)showQuickMenu {
     if (self.popover.isShown) [self.popover performClose:nil];
     ViewController *vc = self.vc;
-    BOOL vpn = vc.vpnOn, yt = vc.youtubeOn, busy = vc.quickBusy;
+    BOOL vpn = vc.vpnOn;
     NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
     m.autoenablesItems = NO;            // enabled/disabled is decided here, from live state
     [m addItem:[self quickItem:@"Подключить VPN"  action:@selector(quickConnect)
-                       enabled:(!vpn && !busy)    state:NSOffState]];
+                       enabled:!vpn               state:NSOffState]];
     [m addItem:[self quickItem:@"Отключить VPN"   action:@selector(quickDisconnect)
                        enabled:vpn               state:NSOffState]];
-    [m addItem:[NSMenuItem separatorItem]];
-    // YouTube mode and VPN are mutually exclusive (see handoff.md), so the item is
-    // off while the VPN is on, exactly like the button in the window.
-    [m addItem:[self quickItem:@"Обход YouTube (DPI)" action:@selector(quickYouTube)
-                       enabled:(vc.youtubeAvailable && !vpn && !busy)
-                         state:(yt ? NSOnState : NSOffState)]];
     [m addItem:[NSMenuItem separatorItem]];
     // v0.15.0: the same action as the «Ускориться» button; no password involved, so never disabled.
     [m addItem:[self quickItem:@"Ускориться" action:@selector(quickSpeed) enabled:YES state:NSOffState]];
@@ -186,7 +180,6 @@ static NSImage *RKRocketGlyph(void) {
     [self.vc quickConnectVPNWithFallback:^{ [self togglePopover:nil]; }];   // no keys yet: show the window
 }
 - (void)quickDisconnect { [self.vc quickDisconnectVPN]; }
-- (void)quickYouTube    { [self.vc quickToggleYouTube]; }
 - (void)quickSpeed      { [self.vc quickSpeedUp]; }
 - (void)quickRestoreAnim { [self.vc quickRestoreAnimations]; }
 - (void)quickQuit       { [self.vc quickQuit]; }

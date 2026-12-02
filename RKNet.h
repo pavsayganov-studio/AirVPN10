@@ -22,18 +22,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Random-per-install local ports: SOCKS, mixed (HTTP + SOCKS system proxy), Telegram. Written to the
 // three out-parameters. `defaults write com.samurai.raketa RaketaFixedPorts -bool YES` brings back
-// 10808 / 10809 / 10810 (10811 and 10812 for the YouTube mode's ciadpi and the hop);
+// 10808 / 10809 / 10810 (10811 is unused since v0.21.0, 10812 is the hop's);
 // `defaults delete com.samurai.raketa RaketaLocalPorts` picks new ones.
 + (void)loadPortsSocks:(NSInteger *)socks mixed:(NSInteger *)mixed tg:(NSInteger *)tg;
-// Port of the YouTube mode's ciadpi (same persistence; 10811 when ports are pinned).
-+ (int)dpiPort;
 // Port of the hop's local SOCKS inbound (a fifth stored port; added to a v0.18.x install without
 // touching its other four).
 + (int)hopPort;
 
 // YES when the hop should be used on this connect. NO when `defaults write com.samurai.raketa RaketaHopOff
-// -bool YES` is set, or when the previous run's log (the last 64 KB) holds sing-box's "tls_spoof setup"
-// refusal: then RaketaHopOff is set for good and *autoDisabled is YES so the caller can say so.
+// -bool YES` is set, or when the previous run's log (the last 64 KB) holds a structural "tls_spoof setup"
+// refusal (one line) or five of its per-connection "not found in pcblist_n" form: then RaketaHopOff is set
+// for good and *autoDisabled is YES so the caller can say so.
+// Optional tuning, validated: RaketaHopDelayMs (5...500, default 40), RaketaHopMethod (wrong-sequence |
+// wrong-checksum | wrong-ack | wrong-md5), RaketaHopRecord (-bool YES: TLS-record fragments, no ACK waits),
+// RaketaHopFake (the fake's server name, default ya.ru).
 + (BOOL)hopWantedAfterLog:(NSString *)logPath autoDisabled:(BOOL *)autoDisabled;
 
 // Re-routes the dial to the server of the outbound `proxyTag` through the hop (a VLESS server over TLS only).

@@ -1,6 +1,5 @@
 #import "ViewController.h"
 #import <SystemConfiguration/SystemConfiguration.h>
-#import "DPIEngine.h"
 #import "CoreUpdater.h"
 #import "RKSubscription.h"
 #import "RKRoot.h"
@@ -51,12 +50,8 @@ static NSString *const kSubInfoKey = @"RaketaSubscriptionInfo";   // "12 ГБ / 
 // 248  –266   [☐ RU] [☐ Яндекс DNS]  h=18 (v0.17.0; the second is live only while the first is ticked)
 // 266  –280   gap (14pt)
 // 280  –308   [✦ Ускориться] full width, h=28 (v0.15.0; no label, like the connect button)
-// 308  –322   gap (14pt)
-// 322  –335   YOUTUBE label (13pt) + strategy caption on the right (v0.12.0)
-// 335  –343   gap (8pt)
-// 343  –371   [🔍 (28pt)] [▶ Смотреть YouTube (188pt)] [▾ (28pt)]  h=28
-// 371  –387   gap (16pt) — was 1pt in v0.10.3; this was the reported bug
-// 387  –447   bottom dock (v0.14.1): a rounded card 280×52, 10pt side / 8pt bottom margin;
+// 308  –324   gap (16pt)
+// 324  –384   bottom dock (v0.14.1): a rounded card 280×52, 10pt side / 8pt bottom margin;
 //             inside, bar-relative: buttons y=23..44 (21pt), credit y=4..18
 //             Логи | Ядра | credit | ✈ | Выход
 // ── Layout metrics (v0.15.3) ────────────────────────────────────────────────────────────────
@@ -82,12 +77,10 @@ enum {
     RKTopConn   = RKTopStat + RKStatH + RKUnit,           // 202
     RKTopChk    = RKTopConn + RKConnH + RKChkGap,         // 248  (v0.17.0)
     RKTopSpeed  = RKTopChk + RKChkH + RKUnit,             // 280  (was 252)
-    RKTopYT     = RKTopSpeed + RKCtlH + RKUnit,           // 322
-    RKTopYTRow  = RKTopYT + RKLblH + RKLblGap,            // 343
-    RKTopDock   = RKTopYTRow + RKCtlH + RKDockGap,        // 387
-    RKHeight    = RKTopDock + RKDockH + RKDockBot,        // 447
+    RKTopDock   = RKTopSpeed + RKCtlH + RKDockGap,        // 324  (v0.21.0: the YouTube row is gone)
+    RKHeight    = RKTopDock + RKDockH + RKDockBot,        // 384
     // small parts
-    RKSubInfoW = 190, RKYTCapW = 160, RKSecLblW = 200,    // right-aligned captions; section label width
+    RKSubInfoW = 190, RKSecLblW = 200,    // right-aligned captions; section label width
     RKDot = 7, RKDotGap = 6,                              // status dot and its gap to the text
     RKDockPad = 10, RKDockBtnY = 23, RKDockBtnH = 21,     // inside the dock card
     RKBtnLogW = 58, RKBtnCoresW = 52, RKBtnQuitW = 68, RKBtnTGW = 32, RKBtnGapA = 6, RKBtnGapB = 4,
@@ -96,7 +89,6 @@ enum {
 static const CGFloat kW        = RKWidth;
 static const CGFloat kH        = RKHeight;
 static const CGFloat kSpeedTop = RKTopSpeed;   // top of the «Ускориться» button
-static const CGFloat kYTTop    = RKTopYT;      // top of the YouTube section label; its row is RKTopYTRow
 static const CGFloat kHTG      = RKHTG;
 static const CGFloat kPAD      = RKPadX;
 static const CGFloat kRefW     = RKRefW;                                 // square ↻ / 🔍 / ▾ buttons
@@ -105,7 +97,7 @@ static const CGFloat kAddW     = RKWidth - RKPadX * 2 - RKGapX - RKRefW; // "Д�
 // ── Soft corners (v0.14.1) ─────────────────────────────────────────────────────
 // One place for the radii so the whole UI stays consistent. Controls are capsules
 // (radius = height / 2); the bottom dock is a card.
-static const CGFloat kRadCtl  = 14.0;   // 28pt controls: add keys, refresh, YouTube row
+static const CGFloat kRadCtl  = 14.0;   // 28pt controls: add keys, refresh
 static const CGFloat kRadCard = 14.0;   // the bottom dock
 // On macOS 10.15+ the corner curve becomes the continuous ("squircle") one system UI uses.
 // KVC behind a respondsToSelector guard: cornerCurve does not exist on 10.13/10.14 and the
@@ -281,16 +273,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 @property (assign) BOOL            fetchingKeys;
 @property (assign) pid_t           corePID;
 @property (strong) NSTimer        *watchdog;
-// ── YouTube / DPI bypass (v0.12.0) ──
-@property (strong) DPIEngine      *dpi;
-@property (strong) NSButton       *ytSearchBtn;   // 🔍 update list + find strategies
-@property (strong) NSButton       *ytBtn;         // ▶ Смотреть YouTube
-@property (strong) NSButton       *ytListBtn;     // ▾ top-10 strategies menu
-@property (strong) NSTextField    *ytCaption;     // "№7 · 16/19"
-@property (copy)   NSString       *ytConfigPath;
-@property (assign) BOOL            ytActive;      // YouTube mode running
-@property (assign) BOOL            ytBusy;        // start/stop/switch in flight
-@property (assign) BOOL            ytStartAfterSearch;
 // ── One password per session + «Ускориться» (v0.15.0) ──
 @property (strong) RKRoot            *root;       // root session helper: one password per app session
 @property (strong) MaintenanceEngine *tune;       // created on first use (see -tuner)
@@ -396,7 +378,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                            initWithFrame:[self rx:refX top:RKTopSubRow w:kRefW h:RKCtlH]];
     // attributedTitle + bordered=NO: NSBezelStyleRounded clips/hides the ↻
     // glyph at small button sizes on macOS 10.13. This renders reliably.
-    // Same recipe as every other icon button (ytSetTitle:, styleBtn:): a centered paragraph
+    // Same recipe as every other icon button (rkSetTitle:, styleBtn:): a centered paragraph
     // style inside the attributed title. This was the only one without it (v0.13.3).
     NSMutableParagraphStyle *refPS = [[NSMutableParagraphStyle alloc] init];
     refPS.alignment = NSTextAlignmentCenter;
@@ -478,12 +460,10 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     [self setConnectTitle:@"○  ВЫКЛ" color:rkSub];
     [root addSubview:self.connectBtn];
 
-    // ── YouTube / DPI row (252–301) — v0.12.0 ────────────────────────────────
     [self buildProfileRow:root];
     [self buildSpeedRow:root];
-    [self buildYouTubeRow:root];
 
-    // ── Bottom dock (387–447) — v0.14.1: a rounded card, 280×52 at (10, 8): Логи | Ядра | credit | ✈ | Выход ──
+    // ── Bottom dock (324–384) — v0.14.1: a rounded card, 280×52 at (10, 8): Логи | Ядра | credit | ✈ | Выход ──
     // Child frames are dock-relative; x = absolute x - 10, so the buttons keep their old absolute x.
     NSView *bar = [[NSView alloc] initWithFrame:NSMakeRect(RKDockSide, RKDockBot, kW-RKDockSide*2, RKDockH)];
     bar.wantsLayer = YES;
@@ -553,7 +533,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     self.configPath = [[sup URLByAppendingPathComponent:@"config.json"] path];
     self.logPath    = [[sup URLByAppendingPathComponent:@"raketa.log"]  path];
     self.subPath    = [[sup URLByAppendingPathComponent:kSubFile] path];
-    self.ytConfigPath = [[sup URLByAppendingPathComponent:@"config-yt.json"] path];
     // v0.14.0: the sing-box to run is chosen here: the bundled one, or the one the in-app updater installed
     self.cores = [[CoreUpdater alloc] initWithSupportDir:sup.path
                      bundledPath:[[NSBundle mainBundle] pathForResource:@"sing-box" ofType:nil]];
@@ -563,25 +542,8 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                                           supportDir:sup.path
                                         resourcesDir:[[NSBundle mainBundle] resourcePath]];
 
-    // DPI engine (v0.12.0). A missing ciadpi only disables the YouTube row;
-    // it can never affect the VPN.
-    self.dpi = [[DPIEngine alloc]
-        initWithBinary:[[NSBundle mainBundle] pathForResource:@"ciadpi" ofType:nil]
-           resourceDir:[[NSBundle mainBundle] resourcePath]
-            supportDir:sup.path];
-    [self.dpi cleanupStaleProxy];          // orphan from a crashed session, if any
-    __weak typeof(self) wself = self;
-    self.dpi.onProxyGaveUp = ^{
-        if (wself.ytActive)
-            [wself setStatus:@"⚠  DPI-движок остановился — выключите YouTube" color:rkOrange];
-    };
-    // v0.14.2: the "S" strategies are run by sing-box (as root); the engine asks the app for it
-    self.dpi.coreBinary = ^NSString *{ return [wself.cores activeCorePath]; };
-    self.dpi.privStart  = ^(NSString *bin, NSString *cfg, NSString *log, void (^done)(int, NSString *)) {
-        [wself dpiPrivilegedStart:bin config:cfg log:log completion:done];
-    };
-    self.dpi.privStop   = ^(int pid) { [wself dpiPrivilegedStop:pid]; };
-    [self ytUIRender];
+    // v0.21.0: the YouTube mode is gone; one-time removal of the files it left behind.
+    [self removeLegacyYouTubeLeftovers:sup.path];
 
     self.cachedIface = [self detectIface];
     if ([self isProxyOn]) [self forceProxyOff];
@@ -839,10 +801,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 #pragma mark - VPN Core
 // =============================================================================
 - (void)toggle {
-    if (self.ytBusy) return;                 // never interleave with a YouTube start/stop
-    // v0.12.0: YouTube mode owns the system proxy; hand it over cleanly.
-    // NO = password prompt cancelled -> keep YouTube mode, do not start the VPN.
-    if (!self.connected && self.ytActive && ![self ytStopSync]) return;
     self.connected ? [self stopVPN] : [self startVPN];
 }
 
@@ -980,7 +938,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     if (!ran) {
         [self setStatus:@"Отменено" color:rkSub];
         // A cancelled prompt ran nothing, so there is nothing to reset; resetting would only ask for the
-        // password a second time (ytLaunchCore has always skipped it).
+        // password a second time.
         if (!cancelled) [self forceProxyOff];
         return;
     }
@@ -1028,8 +986,8 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 #pragma mark - One password per session (v0.15.0)
 // =============================================================================
 // Every privileged step goes through here. First choice: the root session helper (RKRoot, the bundled
-// rkhelper.sh), which asks for the password ONCE per app session; afterwards switching VPN <-> YouTube,
-// disconnecting and quitting are silent. If the session cannot be used (turned off with
+// rkhelper.sh), which asks for the password ONCE per app session; afterwards disconnecting
+// and quitting are silent. If the session cannot be used (turned off with
 // `defaults write com.samurai.raketa RKSessionAuth -bool NO`, helper missing or it refused the arguments)
 // the very same step runs exactly as in v0.14.2: its own `do shell script ... with administrator
 // privileges`. `verb` is the helper's wire form of the step, `sh` the legacy shell recipe for it.
@@ -1167,12 +1125,9 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 #pragma mark - Quick actions (right-click menu of the menu-bar item, v0.13.0)
 // =============================================================================
 // Used by AppDelegate. None of these touch the VPN code path: they call the
-// same toggle / ytToggle entry points the buttons use.
+// same toggle entry point the button uses.
 
 - (BOOL)vpnOn           { return self.isViewLoaded && self.connected; }
-- (BOOL)youtubeOn       { return self.isViewLoaded && self.ytActive; }
-- (BOOL)quickBusy       { return self.isViewLoaded && (self.ytBusy || self.dpi.searching); }
-- (BOOL)youtubeAvailable{ return self.isViewLoaded ? self.dpi.available : YES; }
 - (BOOL)hasServers      { return self.isViewLoaded && self.proxyTags.count > 0; }
 
 // `needsPerson` runs when the action cannot proceed without the person (no keys yet),
@@ -1184,7 +1139,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     (void)self.view;                                 // load the UI + state if needed
     void (^go)(void) = ^{
         if (self.connected) return;
-        if (self.ytBusy || self.proxyTags.count == 0) { if (needsPerson) needsPerson(); return; }
+        if (self.proxyTags.count == 0) { if (needsPerson) needsPerson(); return; }
         [self toggle];
     };
     if (wasLoaded) go();
@@ -1193,10 +1148,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 }
 - (void)quickDisconnectVPN {
     if (self.isViewLoaded && self.connected) [self toggle];
-}
-- (void)quickToggleYouTube {
-    (void)self.view;
-    [self ytToggle];
 }
 - (void)quickSpeedUp {                          // v0.15.0
     (void)self.view;
@@ -1315,7 +1266,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 // =============================================================================
 #pragma mark - «Ускориться» (v0.15.0)
 // =============================================================================
-// One button above the YouTube row. Nothing here needs root, so it never asks for the password.
+// One button under the profile ticks. Nothing here needs root, so it never asks for the password.
 // What it does is MaintenanceEngine's job (old caches/logs -> Trash, own Trash folders purged after a
 // week, animations turned down); this section is only the button, the one-time consent and the report.
 // No timer: the work starts on the click and ends with a status line.
@@ -1339,7 +1290,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 - (void)speedUIRender {
     if (!self.speedBtn) return;
     BOOL busy = self.speedBusy;
-    [self ytSetTitle:(busy ? @"…  Ускоряю" : @"✦  Ускориться") on:self.speedBtn size:13 color:rkText];
+    [self rkSetTitle:(busy ? @"…  Ускоряю" : @"✦  Ускориться") on:self.speedBtn size:13 color:rkText];
     self.speedBtn.layer.borderColor     = rkBorder.CGColor;
     self.speedBtn.layer.backgroundColor = rkBtn.CGColor;
     self.speedBtn.enabled    = !busy;
@@ -1396,37 +1347,10 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 }
 
 // =============================================================================
-#pragma mark - YouTube / DPI bypass  (v0.12.0)
+#pragma mark - Small UI helpers (kept from the removed YouTube section, v0.21.0)
 // =============================================================================
-// Design rules for this section:
-//  * The VPN code path (startVPN / stopVPN / config generation) is NOT modified.
-//    This section only *reuses* stopVPN as the privileged teardown (kill the
-//    core + system proxy off) and the existing watchdog.
-//  * YouTube mode and VPN are mutually exclusive at the system-proxy level:
-//    only one sing-box owns ports 10808/10809 at a time. toggle() tears YouTube
-//    mode down first when the person presses ВКЛ.
-//  * Switching strategy while YouTube mode is on restarts only ciadpi (a
-//    user-level process) — no sing-box restart, no password prompt.
-//  * No timers added here. Search runs only when the person asks for it.
-
-- (NSButton *)ytIconBtn:(NSString *)glyph tip:(NSString *)tip action:(SEL)a frame:(NSRect)r {
-    NSButton *b = [[NSButton alloc] initWithFrame:r];
-    // Same recipe as refreshIconBtn: attributedTitle + bordered=NO renders the
-    // glyph reliably at small sizes on macOS 10.13.
-    [self ytSetTitle:glyph on:b size:15 color:rkSub];
-    b.bordered   = NO;
-    b.wantsLayer = YES;
-    RKRound(b.layer, r.size.height / 2.0);            // v0.14.1: capsule (a circle for the square icons)
-    b.layer.borderWidth     = rkHair;
-    b.layer.borderColor     = rkBorder.CGColor;
-    b.layer.backgroundColor = rkBtn.CGColor;
-    b.toolTip = tip;
-    b.target  = self;
-    b.action  = a;
-    return b;
-}
-
-- (void)ytSetTitle:(NSString *)t on:(NSButton *)b size:(CGFloat)sz color:(NSColor *)c {
+// A centered attributed title: the one reliable way to colour a button title on 10.13 (handoff §4 item 8).
+- (void)rkSetTitle:(NSString *)t on:(NSButton *)b size:(CGFloat)sz color:(NSColor *)c {
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
     ps.alignment = NSTextAlignmentCenter;
     b.attributedTitle = [[NSAttributedString alloc] initWithString:t attributes:@{
@@ -1435,377 +1359,33 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
         NSParagraphStyleAttributeName:  ps }];
 }
 
-// Row (RKTopYTRow = 315–343): [🔍 (28)] [▶ Смотреть YouTube (188)] [▾ (28)]
-- (void)buildYouTubeRow:(NSView *)root {
-    [root addSubview:[self sectionLbl:@"YouTube" top:kYTTop]];
-    self.ytCaption = [self lbl:@"" font:[NSFont systemFontOfSize:11] color:rkSub
-                         frame:[self rx:kW-kPAD-RKYTCapW top:kYTTop w:RKYTCapW h:RKLblH]];
-    self.ytCaption.alignment = NSTextAlignmentRight;
-    [self rkTail:self.ytCaption];
-    [root addSubview:self.ytCaption];
-
-    CGFloat midX = kPAD + kRefW + RKGapX;
-    CGFloat midW = kW - kPAD*2 - kRefW*2 - RKGapX*2;
-
-    self.ytSearchBtn = [self ytIconBtn:@"🔍" tip:@"Обновить список стратегий и найти лучшие для этой сети"
-                                action:@selector(ytSearchClicked)
-                                 frame:[self rx:kPAD top:RKTopYTRow w:kRefW h:RKCtlH]];
-    [root addSubview:self.ytSearchBtn];
-
-    self.ytBtn = [[NSButton alloc] initWithFrame:[self rx:midX top:RKTopYTRow w:midW h:RKCtlH]];
-    self.ytBtn.bordered   = NO;
-    self.ytBtn.wantsLayer = YES;
-    RKRound(self.ytBtn.layer, kRadCtl);
-    self.ytBtn.layer.borderWidth  = rkHair;
-    self.ytBtn.target = self;
-    self.ytBtn.action = @selector(ytToggle);
-    [root addSubview:self.ytBtn];
-
-    self.ytListBtn = [self ytIconBtn:@"▾" tip:@"Стратегии для YouTube: лучшие и выбор вручную"
-                              action:@selector(ytShowMenu)
-                               frame:[self rx:kW-kPAD-kRefW top:RKTopYTRow w:kRefW h:RKCtlH]];
-    [root addSubview:self.ytListBtn];
-}
-
-// Single place that decides what the three controls look like and whether
-// they are enabled. Safe to call at any time (no-ops before the row exists).
-- (void)ytUIRender {
-    if (!self.ytBtn) return;
-    BOOL avail  = self.dpi.available;
-    BOOL search = self.dpi.searching;
-    BOOL busy   = self.ytBusy;
-    BOOL on     = self.ytActive;
-    NSString *sel = self.dpi.selectedStrategy;
-    NSInteger num = sel.length ? [self.dpi numberForStrategy:sel] : 0;
-    DPIResult *res = num > 0 ? [self.dpi resultForStrategy:sel] : nil;
-    // "M3": the candidate's label (v0.13.4: every candidate is a stream-cutting line for macOS)
-    NSString *lab = num > 0 ? [self.dpi labelForStrategy:sel] : @"";
-
-    NSString *cap;
-    if (!avail)        cap = @"движок не найден";
-    else if (num > 0)  cap = (res && res.total > 0)
-                             ? [NSString stringWithFormat:@"№%@ · %ld/%ld", lab, (long)res.ok, (long)res.total]
-                             : [NSString stringWithFormat:@"№%@", lab];
-    else               cap = @"стратегия не выбрана";
-    self.ytCaption.stringValue = cap;
-
-    [self ytSetTitle:(on ? [NSString stringWithFormat:@"●  YouTube · №%@", lab]
-                         : @"▶  Смотреть YouTube")
-                  on:self.ytBtn size:13 color:(on ? rkGreen : rkText)];
-    self.ytBtn.layer.borderColor = on ? rkGreen.CGColor : rkBorder.CGColor;
-    self.ytBtn.layer.backgroundColor = on
-        ? rkTintGreen.CGColor
-        : rkBtn.CGColor;
-
-    [self ytSetTitle:(search ? @"✕" : @"🔍") on:self.ytSearchBtn size:15 color:rkSub];
-
-    self.ytBtn.enabled       = avail && !self.connected && !busy && !search;
-    self.ytSearchBtn.enabled = avail && !busy;
-    self.ytListBtn.enabled   = avail && !busy && !search;
-    self.ytBtn.alphaValue       = self.ytBtn.enabled       ? 1.0 : 0.45;
-    self.ytSearchBtn.alphaValue = self.ytSearchBtn.enabled ? 1.0 : 0.45;
-    self.ytListBtn.alphaValue   = self.ytListBtn.enabled   ? 1.0 : 0.45;
-    self.ytSearchBtn.toolTip = search ? @"Остановить поиск"
-                                      : @"Обновить список стратегий и найти лучшие для этой сети";
-    self.ytBtn.toolTip = self.connected
-        ? @"Выключите VPN: при включённом VPN YouTube уже идёт через него"
-        : (on ? @"Выключить обход DPI для YouTube" : @"Включить обход DPI для YouTube");
-}
-
-- (void)ytToggle {
-    if (self.ytBusy || self.dpi.searching) return;
-    if (self.ytActive) [self ytStop]; else [self ytStart];
-}
-
-- (void)ytStart {
-    if (self.connected) {
-        [self setStatus:@"⚠  Выключите VPN — YouTube уже идёт через него" color:rkOrange]; return;
-    }
-    if (!self.dpi.available) { [self setStatus:@"DPI-движок не найден в приложении" color:rkRed]; return; }
-
-    // Use the person's choice if it is still in the list; otherwise the best
-    // result of the last search.
-    NSString *s = self.dpi.selectedStrategy;
-    if (!s.length || [self.dpi numberForStrategy:s] == 0) {
-        s = [[self.dpi topResults:1] firstObject].strategy;
-        if (s.length) self.dpi.selectedStrategy = s;
-    }
-    if (!s.length) {
-        // Never searched on this machine: search first, then start by itself.
-        self.ytStartAfterSearch = YES;
-        [self ytRunSearch];
-        return;
-    }
-    self.ytBusy = YES;
-    [self ytUIRender];
-    [self setStatus:@"Запуск обхода DPI..." color:rkSub];
-    [self.dpi startProxyWithStrategy:s completion:^(BOOL ok, NSString *err) {
-        if (!ok) {
-            self.ytBusy = NO;
-            [self setStatus:[NSString stringWithFormat:@"⚠  %@", err ?: @"ошибка запуска"] color:rkRed];
-            [self ytUIRender];
-            return;
-        }
-        [self ytLaunchCore];
-    }];
-}
-
-// Second half of the start: sing-box with the YouTube-only config. Mirrors the
-// privileged launch block of startVPN (same shell recipe, same prompt flow) but
-// is kept separate on purpose so startVPN stays byte-for-byte untouched.
-- (void)ytLaunchCore {
-    NSString *bin = [self.cores activeCorePath];          // v0.14.0: bundled, or the updated core
-    if (!bin || ![[NSFileManager defaultManager] fileExistsAtPath:bin]) {
-        [self.dpi stopProxy]; self.ytBusy = NO;
-        [self setStatus:@"sing-box не найден в приложении" color:rkRed]; [self ytUIRender]; return;
-    }
-    NSDictionary *cfg = [self.dpi youtubeOnlyConfigWithInbounds:@[
-        @{@"type":@"mixed",@"tag":@"mixed",
-          @"listen":@"127.0.0.1",@"listen_port":@(kMixedPort)},
-        @{@"type":@"socks",@"tag":@"socks",
-          @"listen":@"127.0.0.1",@"listen_port":@(kSOCKSPort)}]];
-    NSData *cfgData = [NSJSONSerialization dataWithJSONObject:cfg options:0 error:nil];
-    if (!cfgData || ![cfgData writeToFile:self.ytConfigPath atomically:YES]) {
-        [self.dpi stopProxy]; self.ytBusy = NO;
-        [self setStatus:@"Ошибка конфига" color:rkRed]; [self ytUIRender]; return;
-    }
-
-    NSString *iface = self.cachedIface;
-    NSString *sh = [NSString stringWithFormat:
-        @"killall -9 sing-box 2>/dev/null||true;"
-        @"sleep 0.3;"
-        @"networksetup -setwebproxy '%@' 127.0.0.1 %ld;"
-        @"networksetup -setsecurewebproxy '%@' 127.0.0.1 %ld;"
-        @"networksetup -setsocksfirewallproxy '%@' 127.0.0.1 %ld;"
-        @"'%@' run -c '%@' > '%@' 2>&1 & echo $!",
-        [self esc:iface],(long)kMixedPort,
-        [self esc:iface],(long)kMixedPort,
-        [self esc:iface],(long)kSOCKSPort,
-        [self esc:bin],[self esc:self.ytConfigPath],[self esc:self.logPath]];
-    NSString *pidStr = nil; BOOL cancelled = NO;
-    BOOL ran = [self rootRun:@[@"core-start", iface ?: @"", [@(kMixedPort) stringValue], [@(kSOCKSPort) stringValue],
-                               bin, self.ytConfigPath, self.logPath]
-                      legacy:sh prompt:@"Raketa: запуск YouTube" out:&pidStr cancelled:&cancelled];
-    if (!ran) {
-        [self.dpi stopProxy]; self.ytBusy = NO;
-        [self setStatus:@"Отменено" color:rkSub];
-        // A cancelled password prompt ran nothing, so there is nothing to reset (and a second
-        // prompt would just be noise).
-        if (!cancelled) [self forceProxyOff];
-        [self ytUIRender];
-        return;
-    }
-    self.corePID = (pid_t)[pidStr intValue];
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        self.ytBusy = NO;
-        if ([self coreAlive]) {
-            self.ytActive = YES;
-            [self startWatchdog];
-            [self setStatus:[NSString stringWithFormat:@"YouTube · обход DPI · №%@",
-                [self.dpi labelForStrategy:self.dpi.selectedStrategy ?: @""]] color:rkGreen];
-        } else {
-            [self.dpi stopProxy];
-            [self setStatus:@"⚠  Ядро не запустилось — Логи" color:rkRed];
-            [self forceProxyOff];
-        }
-        [self ytUIRender];
-    });
-}
-
-- (void)ytStop {
-    self.ytBusy = YES; [self ytUIRender];
-    [self ytStopSync];                 // on failure stopVPN already set the status
-    self.ytBusy = NO;  [self ytUIRender];
-}
-
-// Privileged teardown (reuses stopVPN: kill core, system proxy off) + stop ciadpi.
-// NO if the person cancelled the password prompt — YouTube mode then stays as it was.
-- (BOOL)ytStopSync {
-    if (![self stopVPN]) return NO;
-    [self.dpi stopProxy];
-    self.ytActive = NO;
-    [self ytUIRender];
-    return YES;
-}
-
-// ── Root sing-box for the DPI search (v0.14.2) ───────────────────────────────────────────────
-// The "S" strategies inject raw packets, so the search needs ONE root sing-box with an inbound per
-// candidate. DPIEngine is Foundation-only, so the password prompt is here, with the same AppleScript
-// recipe as ytLaunchCore. No `killall`: a VPN or YouTube session may be running its own core. The
-// process destroys itself after 10 minutes (only if that pid is still a sing-box) so an app that
-// quits mid-search cannot leave a root SOCKS listener behind.
-- (void)dpiPrivilegedStart:(NSString *)bin config:(NSString *)cfg log:(NSString *)log
-                completion:(void (^)(int pid, NSString *err))cb {
-    NSString *sh = [NSString stringWithFormat:
-        @"'%@' run -c '%@' > '%@' 2>&1 & P=$!;"
-        @"(sleep 600; case \"$(ps -p $P -o comm= 2>/dev/null)\" in *sing-box) kill $P;; esac) >/dev/null 2>&1 & echo $P",
-        [self esc:bin], [self esc:cfg], [self esc:log]];
-    // v0.15.0: through the session helper (verb search-start: same recipe, same 10-minute self-destruct);
-    // `sh` above is the legacy fallback.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSString *pidStr = nil; BOOL cancelled = NO;
-        BOOL ran = [self rootRun:@[@"search-start", bin, cfg, log] legacy:sh
-                          prompt:@"Raketa: проверка стратегий обхода DPI" out:&pidStr cancelled:&cancelled];
-        if (!ran) {
-            cb(0, cancelled ? @"password prompt cancelled" : @"root start failed");
-            return;
-        }
-        int pid = [pidStr intValue];
-        cb(pid, pid > 0 ? nil : @"no pid");
-    });
-}
-
-- (void)dpiPrivilegedStop:(int)pid {
-    if (pid <= 1) return;
-    NSString *sh = [NSString stringWithFormat:
-        @"case \"$(ps -p %d -o comm= 2>/dev/null)\" in *sing-box) kill %d;; esac", pid, pid];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self rootRun:@[@"search-stop", [@(pid) stringValue]] legacy:sh prompt:nil out:nil cancelled:NULL];
-    });
-}
-
-- (void)ytSearchClicked {
-    if (self.dpi.searching) { [self.dpi cancelSearch]; return; }
-    if (self.ytBusy) return;
-    self.ytStartAfterSearch = NO;
-    [self ytRunSearch];
-}
-
-// Order is fixed by design: (1) check the strategy repo for updates,
-// (2) test every strategy on the current network, (3) pick the best.
-- (void)ytRunSearch {
-    if (!self.dpi.available || self.dpi.searching || self.ytBusy) return;
-    [self setStatus:@"Проверяю обновления стратегий..." color:rkSub];
-    [self.dpi searchWithProgress:^(NSString *stage, NSInteger done, NSInteger total, NSInteger best) {
-        if ([stage isEqualToString:@"update"])
-            [self setStatus:@"Проверяю обновления стратегий..." color:rkSub];
-        else
-            [self setStatus:[NSString stringWithFormat:@"Поиск стратегии · %ld/%ld · лучшая %ld",
-                             (long)done, (long)total, (long)best] color:rkSub];
-    } done:^(BOOL ok, NSString *summary) {
-        if (ok) {
-            DPIResult *best = [[self.dpi topResults:1] firstObject];
-            if (best) self.dpi.selectedStrategy = best.strategy;
-            [self setStatus:summary color:rkGreen];
-        } else {
-            [self setStatus:[NSString stringWithFormat:@"⚠  %@", summary] color:rkOrange];
-        }
-        BOOL again = self.ytStartAfterSearch;
-        self.ytStartAfterSearch = NO;
-        [self ytUIRender];
-        if (again && ok) [self ytStart];
-    }];
-    [self ytUIRender];
-}
-
-- (NSMenuItem *)ytMenuNote:(NSString *)t {
+- (NSMenuItem *)rkMenuNote:(NSString *)t {
     NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:t action:NULL keyEquivalent:@""];
     it.enabled = NO;
     return it;
 }
 
-- (void)ytShowMenu {
-    if (!self.dpi.available || self.ytBusy || self.dpi.searching) return;
-    NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
-    m.autoenablesItems = NO;
-    [m addItem:[self ytMenuNote:[self.dpi resultsSummary]]];
-    NSString *cov = [self.dpi coverageNote];
-    if (cov.length) [m addItem:[self ytMenuNote:cov]];
-    NSString *dg = [self.dpi diagnosisNote];       // what the two control runs saw (v0.13.2)
-    if (dg.length) [m addItem:[self ytMenuNote:dg]];
-    [m addItem:[NSMenuItem separatorItem]];
-
-    NSArray<DPIResult *> *top = [self.dpi topResults:10];
-    NSString *cur = self.dpi.selectedStrategy;
-    if (!top.count) [m addItem:[self ytMenuNote:@"Нет подтверждённых — выберите вручную ниже"]];
-    for (DPIResult *r in top) {
-        NSString *title = [NSString stringWithFormat:@"№%@    %ld/%ld    %.1f с",
-                           r.label, (long)r.ok, (long)r.total, r.avgTime];
-        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:title action:@selector(ytPick:) keyEquivalent:@""];
-        it.target = self;
-        it.representedObject = r.strategy;
-        it.toolTip = r.strategy;
-        it.state = [r.strategy isEqualToString:cur] ? NSOnState : NSOffState;
-        [m addItem:it];
+// v0.21.0: the YouTube mode (a user-level ciadpi + the strategy search) was removed: nothing in the DPI search
+// ever opened youtube.com or a googlevideo host (dpi-research.md sections 9-12). What it left in Application
+// Support is deleted once, on the first launch of this version; when the files are gone this returns at the first
+// check. WHY pkill only when dpi.pid exists: that file is written only while a ciadpi runs, so its presence is
+// the sign of an orphan from a crashed session of an older version. No timer, no polling.
+- (void)removeLegacyYouTubeLeftovers:(NSString *)supDir {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSMutableArray *old = [NSMutableArray array];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:supDir error:nil] ?: @[])
+        if ([n isEqualToString:@"config-yt.json"] || [n isEqualToString:@"dpi.pid"] || [n hasPrefix:@"dpi_"])
+            [old addObject:n];
+    if (!old.count && ![ud objectForKey:@"RaketaDPIStrategy"]) return;
+    if ([old containsObject:@"dpi.pid"]) {
+        NSTask *t = [[NSTask alloc] init];
+        t.launchPath = @"/usr/bin/pkill";
+        t.arguments  = @[@"-x", @"ciadpi"];                 // the person's own process: no root needed
+        @try { [t launch]; [t waitUntilExit]; } @catch (NSException *e) {}
     }
-
-    // v0.13.2: EVERY candidate can be picked by hand, tested or not. A network where
-    // the search finds nothing must not be a dead end: the person tries them in the
-    // browser. "—" = not tested, "0/19" = tested and failed. "M" = candidate (see DPIEngine.m).
-    NSArray<DPIResult *> *all = [self.dpi allCandidates];
-    [m addItem:[NSMenuItem separatorItem]];
-    NSMenuItem *allIt = [[NSMenuItem alloc]
-        initWithTitle:[NSString stringWithFormat:@"Все стратегии (%lu)", (unsigned long)all.count]
-               action:NULL keyEquivalent:@""];
-    NSMenu *sub = [[NSMenu alloc] initWithTitle:@""];
-    sub.autoenablesItems = NO;
-    NSString *grp = nil;                       // v0.14.2: S (sing-box) and M (ciadpi) are shown as two groups
-    for (DPIResult *r in all) {
-        NSString *g = [r.label hasPrefix:@"S"] ? @"Подделка ClientHello — sing-box (S)"
-                                                : @"Разрезание потока — ciadpi (M)";
-        if (![g isEqualToString:grp]) {
-            grp = g;
-            if (sub.numberOfItems) [sub addItem:[NSMenuItem separatorItem]];
-            [sub addItem:[self ytMenuNote:g]];
-        }
-        NSString *stat = r.total > 0 ? [NSString stringWithFormat:@"%ld/%ld", (long)r.ok, (long)r.total] : @"—";
-        NSMenuItem *it = [[NSMenuItem alloc]
-            initWithTitle:[NSString stringWithFormat:@"№%@    %@", r.label, stat]
-                   action:@selector(ytPick:) keyEquivalent:@""];
-        it.target = self;
-        it.representedObject = r.strategy;
-        it.toolTip = r.strategy;
-        it.state = [r.strategy isEqualToString:cur] ? NSOnState : NSOffState;
-        [sub addItem:it];
-    }
-    allIt.submenu = sub;
-    [m addItem:allIt];
-    NSMenuItem *logIt = [[NSMenuItem alloc] initWithTitle:@"Журнал поиска…"
-                                                   action:@selector(ytOpenLog:) keyEquivalent:@""];
-    logIt.target = self;
-    [m addItem:logIt];
-    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self.ytListBtn];
-
-}
-
-// Opens dpi_search.log (Console.app by default): the evidence for why a network gave no result.
-- (void)ytOpenLog:(id)sender {
-    NSString *p = [self.dpi searchLogPath];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:p]) [[NSWorkspace sharedWorkspace] openFile:p];
-    else [self setStatus:@"Журнала ещё нет — запустите поиск 🔍" color:rkSub];
-}
-
-- (void)ytPick:(NSMenuItem *)it {
-    NSString *s = it.representedObject;
-    if (![s isKindOfClass:[NSString class]] || !s.length) return;
-    NSString *oldSel = self.dpi.selectedStrategy;
-    self.dpi.selectedStrategy = s;
-    NSString *lab = [self.dpi labelForStrategy:s];
-    [self ytUIRender];
-    if (!self.ytActive) {
-        [self setStatus:[NSString stringWithFormat:@"Выбрана №%@ · нажмите «Смотреть YouTube»", lab] color:rkSub];
-        return;
-    }
-    // v0.14.2: an "S" strategy lives in sing-box's own config (route options), so going to or from
-    // one restarts sing-box: stop + start, two root prompts (cached by macOS for a few minutes).
-    if ([DPIEngine isSingBoxStrategy:oldSel] || [DPIEngine isSingBoxStrategy:s]) {
-        [self setStatus:@"Перезапуск YouTube под эту стратегию..." color:rkSub];
-        if ([self ytStopSync]) [self ytStart];
-        else self.dpi.selectedStrategy = oldSel;          // the prompt was cancelled: nothing changed
-        [self ytUIRender];
-        return;
-    }
-    // Active: swap only ciadpi. sing-box keeps pointing at the same local port.
-    self.ytBusy = YES; [self ytUIRender];
-    [self setStatus:@"Переключаю стратегию..." color:rkSub];
-    [self.dpi startProxyWithStrategy:s completion:^(BOOL ok, NSString *err) {
-        self.ytBusy = NO;
-        if (ok) [self setStatus:[NSString stringWithFormat:@"YouTube · обход DPI · №%@", lab] color:rkGreen];
-        else    [self setStatus:[NSString stringWithFormat:@"⚠  %@", err ?: @"ошибка"] color:rkRed];
-        [self ytUIRender];
-    }];
+    for (NSString *n in old) [fm removeItemAtPath:[supDir stringByAppendingPathComponent:n] error:nil];
+    [ud removeObjectForKey:@"RaketaDPIStrategy"];
 }
 
 // =============================================================================
@@ -1822,10 +1402,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.watchdog invalidate]; self.watchdog = nil;
             self.connected = NO; [self uiConnected:NO];
-            BOOL wasYT = self.ytActive;      // v0.12.0
-            if (wasYT) { [self.dpi stopProxy]; self.ytActive = NO; [self ytUIRender]; }
-            [self setStatus:(wasYT ? @"⚠  Ядро упало — YouTube выключен"
-                                   : @"⚠  Ядро упало — нажми ВКЛ") color:rkOrange];
+            [self setStatus:@"⚠  Ядро упало — нажми ВКЛ" color:rkOrange];
             if ([self isProxyOn]) [self forceProxyOff];
         });
     });
@@ -2018,7 +1595,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
                        : @"Готов к работе";
     [self setStatus:lbl color:on ? rkGreen : rkSub];
     [self renderConnectButton];
-    [self ytUIRender];                       // v0.12.0
 }
 // v0.15.3: the whole look of ВКЛ/ВЫКЛ is derived from self.connected here and nowhere else (it used to be set
 // in the initial build and again in uiConnected:, and a theme switch could only remap the colours it found).
@@ -2072,7 +1648,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
     m.autoenablesItems = NO;
     NSString *v = [self.cores activeVersion];
-    [m addItem:[self ytMenuNote:[NSString stringWithFormat:@"sing-box %@ · %@", v.length ? v : @"?",
+    [m addItem:[self rkMenuNote:[NSString stringWithFormat:@"sing-box %@ · %@", v.length ? v : @"?",
                                  self.cores.usingUpdatedCore ? @"обновлённое" : @"встроенное"]]];
     NSMenuItem *up = [[NSMenuItem alloc] initWithTitle:@"Проверить обновление"
                                                 action:@selector(coresUpdate) keyEquivalent:@""];
@@ -2105,8 +1681,6 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
         rs.target = self;
         [m addItem:rs];
     }
-    [m addItem:[NSMenuItem separatorItem]];
-    [m addItem:[self ytMenuNote:@"ciadpi (DPI) — обновляется вместе с приложением"]];
     [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, 0) inView:self.coresBtn];
 }
 
@@ -2117,13 +1691,13 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     if (self.cores.busy) return;
     [self setStatus:@"Проверка обновлений ядра…" color:rkSub];
     self.coresBtn.enabled = NO;
-    [self.cores checkAndUpdateWithConfigPaths:@[self.configPath ?: @"", self.ytConfigPath ?: @""]
+    [self.cores checkAndUpdateWithConfigPaths:@[self.configPath ?: @""]
         status:^(NSString *t) { [self setStatus:t color:rkSub]; }
         completion:^(BOOL ok, NSString *summary) {
             self.coresBtn.enabled = YES;
             if (!ok) { [self setStatus:[@"⚠  " stringByAppendingString:summary] color:rkRed]; return; }
             BOOL installed = [summary containsString:@"установлен"];
-            BOOL running = self.connected || self.ytActive;
+            BOOL running = self.connected;
             [self setStatus:(installed && running)
                 ? [NSString stringWithFormat:@"sing-box %@ — со следующего подключения", [self.cores activeVersion]]
                 : summary
@@ -2139,12 +1713,12 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
     if (![ver isKindOfClass:[NSString class]] || self.cores.busy) return;
     [self setStatus:[NSString stringWithFormat:@"Ядро %@…", ver] color:rkSub];
     self.coresBtn.enabled = NO;
-    [self.cores selectVersion:ver configPaths:@[self.configPath ?: @"", self.ytConfigPath ?: @""]
+    [self.cores selectVersion:ver configPaths:@[self.configPath ?: @""]
         status:^(NSString *t) { [self setStatus:t color:rkSub]; }
         completion:^(BOOL ok, NSString *summary) {
             self.coresBtn.enabled = YES;
             if (!ok) { [self setStatus:[@"⚠  " stringByAppendingString:summary] color:rkRed]; return; }
-            BOOL running = self.connected || self.ytActive;
+            BOOL running = self.connected;
             [self setStatus:running
                 ? [NSString stringWithFormat:@"sing-box %@ — со следующего подключения", [self.cores activeVersion]]
                 : summary
@@ -2181,7 +1755,7 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 - (void)coresReset {
     [self.cores resetToBundled];
     [self setStatus:[NSString stringWithFormat:@"Встроенное ядро %@%@", [self.cores activeVersion],
-                     (self.connected || self.ytActive) ? @" — со следующего подключения" : @""]
+                     self.connected ? @" — со следующего подключения" : @""]
               color:rkGreen];
 }
 
@@ -2192,14 +1766,11 @@ static NSAttributedString *rkRemapAttr(NSAttributedString *src, BOOL *changed) {
 }
 - (void)quit {
     if (self.connected) [self stopVPN];
-    else if (self.ytActive) [self ytStopSync];   // v0.12.0
     [NSApp terminate:nil];
 }
 - (void)onTerminate:(NSNotification *)n {
     [self.watchdog invalidate];
     if (self.connected && !self.stopping) [self stopVPN];
-    else if (self.ytActive && !self.stopping) [self ytStopSync];   // v0.12.0
-    [self.dpi shutdown];                     // ciadpi + any test processes
     [self.root shutdown];                    // v0.15.0: the root helper leaves with the app (after the stop above)
 }
 
